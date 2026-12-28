@@ -15,12 +15,14 @@ pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not i
 
 
 def api_workflow(kind):
-    img_titles = {"outpaint": ["INPUT_PANEL"], "flf": ["FIRST_FRAME", "LAST_FRAME"]}.get(kind, ["INPUT_IMAGE"])
+    img_titles = {"outpaint": ["INPUT_PANEL"], "clean": ["INPUT_PANEL"], "flf": ["FIRST_FRAME", "LAST_FRAME"]}.get(kind, ["INPUT_IMAGE"])
     wf = {str(i): {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": t}}
           for i, t in enumerate(img_titles, start=1)}
     wf["10"] = {"class_type": "CLIPTextEncode", "inputs": {"text": ""}, "_meta": {"title": "POSITIVE_PROMPT"}}
     wf["11"] = {"class_type": "KSampler", "inputs": {"seed": 1}, "_meta": {"title": "KSampler"}}
-    if kind == "outpaint":
+    if kind == "clean":
+        wf["20"] = {"class_type": "SaveImage", "inputs": {}, "_meta": {"title": "OUTPUT_IMAGE"}}
+    elif kind == "outpaint":
         wf["12"] = {"class_type": "ImagePadForOutpaint",
                     "inputs": {"left": 0, "top": 0, "right": 0, "bottom": 0}, "_meta": {"title": "OUTPAINT_PAD"}}
         wf["20"] = {"class_type": "SaveImage", "inputs": {}, "_meta": {"title": "OUTPUT_IMAGE"}}
@@ -182,3 +184,13 @@ def test_blur_reframe_without_vlm(tmp_path, servers, monkeypatch):
     assert cv2.imread("work/03_frames/shot_0002.png").shape[:2] == (720, 1280)
     assert all(w["20"]["class_type"] == "wan" for w in state["prompts"].values())
     assert main(["render", "--shots", "shot_9999"]) == 1
+
+    # adding clean.json routes panels through text removal before reframing
+    (tmp_path / "workflows/clean.json").write_text(json.dumps(api_workflow("clean")))
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0001"]) == 0
+    first, second = list(state["prompts"].values())
+    assert first["20"]["class_type"] == "SaveImage" and "shot_0001_raw" in first["1"]["inputs"]["image"]
+    assert first["10"]["inputs"]["text"].startswith("Remove all speech bubbles")
+    assert second["20"]["class_type"] == "wan"
+    assert (tmp_path / "work/02_clean/shot_0001.png").exists()

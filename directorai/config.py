@@ -5,6 +5,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 DEFAULT_WORKFLOWS = {
+    "clean": "clean.json",
     "outpaint": "outpaint.json",
     "wan_i2v": "wan_i2v.json",
     "wan_flf": "wan_flf2v.json",
@@ -30,6 +31,14 @@ class Config:
     reframe: str = "outpaint"
     reading_order: str = "ltr"
     min_panel_area: float = 0.035
+    # pages dropped from the start / end of each PDF, CBZ or CBR (covers)
+    skip_front_pages: int = 2
+    skip_back_pages: int = 2
+
+    clean_prompt: str = (
+        "Remove all speech bubbles, thought bubbles, captions and sound-effect lettering. "
+        "Fill in the artwork behind them. Keep everything else exactly the same."
+    )
 
     default_duration: float = 5.0
     style_prompt: str = ""
@@ -56,6 +65,10 @@ class Config:
         return self.work_dir / "02_panels"
 
     @property
+    def clean_dir(self) -> Path:
+        return self.work_dir / "02_clean"
+
+    @property
     def frames_dir(self) -> Path:
         return self.work_dir / "03_frames"
 
@@ -79,6 +92,8 @@ class Config:
             raise ValueError(f"reframe must be 'outpaint' or 'blur', got {self.reframe!r}")
         if self.reading_order not in ("ltr", "rtl"):
             raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
+        if self.skip_front_pages < 0 or self.skip_back_pages < 0:
+            raise ValueError("skip_front_pages and skip_back_pages cannot be negative")
         if self.width % 2 or self.height % 2:
             raise ValueError("width and height must be even numbers")
 

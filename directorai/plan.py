@@ -29,7 +29,7 @@ def save_shots(path: Path, shots: list[dict]) -> None:
 
 
 def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[dict]:
-    pages = extract_pages(cfg.input_dir, cfg.pages_dir)
+    pages = extract_pages(cfg.input_dir, cfg.pages_dir, cfg.skip_front_pages, cfg.skip_back_pages)
     if not pages:
         raise RuntimeError(f"No comic pages found in {cfg.input_dir}/ (png, jpg, webp, cbz, cbr, pdf).")
     script = ScriptIndex(read_script(cfg.input_dir))

@@ -42,6 +42,11 @@ Then:
 1. Put your pages in `input/`: loose PNG/JPG/WebP files, a folder of them,
    `.cbz`, `.pdf`, or `.cbr` (`pip install -e ".[cbr]"` plus `unrar`/`7z`).
    Files are read in natural name order.
+   A PDF, CBZ or CBR is treated as a whole book, so its first 2 pages (cover,
+   inside cover) and last 2 pages (inside back cover, back cover) are skipped.
+   Change `skip_front_pages` / `skip_back_pages` in `config.toml`, or pass
+   `directorai plan --skip-front 1 --skip-back 0`; use 0 for a file with story
+   pages only. Loose image files are never skipped.
 2. Put the script next to them as `.txt` or `.md`. If it has `PAGE 1`,
    `PAGE 2` ... headings, each panel is matched against its own page's text;
    otherwise the script is aligned by position through the comic.
@@ -100,6 +105,8 @@ Writes `work/shot_list.json`, one entry per panel:
 
 For every shot without a clip:
 
+0. **Clean** (only if `workflows/clean.json` exists): speech bubbles, captions
+   and sound effects are removed from the panel by an image-edit model.
 1. **Frame**: the panel becomes a 16:9 still, by outpainting in ComfyUI
    (`reframe = "outpaint"`) or locally over a blurred copy of itself
    (`reframe = "blur"`, no GPU).
@@ -129,9 +136,10 @@ references are in `work/05_normalized/`) for fine cutting in DaVinci Resolve.
 - Panel detection is gutter-based. Borderless layouts, overlapping panels and
   full-bleed art come through as one large panel; crop those pages by hand and
   drop the crops into `input/` instead.
-- Speech bubbles are not removed from the panels. The negative prompt
-  discourages text, but for clean results use a textless version of the pages
-  if you have one.
+- Lettered pages work as input, and the vision model reads the bubbles for
+  dialogue. Bubbles are only removed if you add the optional `clean.json`
+  workflow; without it they stay in the frames and the video models will
+  animate them badly.
 - Character voices from LTX are not consistent from shot to shot. For a real
   cut, expect to replace dialogue audio (TTS or recorded) in the editor.
 - A feature-length runtime is hundreds to thousands of shots at minutes each.

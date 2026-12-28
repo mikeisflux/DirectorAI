@@ -23,6 +23,15 @@ reframe = "outpaint"
 reading_order  = "ltr"    # "rtl" for manga
 min_panel_area = 0.035    # ignore regions smaller than this fraction of the page
 
+# A PDF / CBZ / CBR is treated as a whole book: these many pages are dropped
+# from its start (cover, inside cover) and end (inside back cover, back cover).
+# Set both to 0 if the file holds story pages only. Loose images are never trimmed.
+skip_front_pages = 2
+skip_back_pages  = 2
+
+# Instruction given to the optional text-removal workflow (workflows/clean.json)
+clean_prompt = "Remove all speech bubbles, thought bubbles, captions and sound-effect lettering. Fill in the artwork behind them. Keep everything else exactly the same."
+
 default_duration = 5.0    # seconds per shot when the shot list does not say
 style_prompt     = ""     # appended to every prompt, e.g. "2D anime, clean line art"
 negative_prompt  = "text, speech bubble, caption, watermark, comic panel border, extra limbs, deformed, blurry, static frame"
@@ -36,6 +45,7 @@ ltx_frame_step = 8
 comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 
 [workflows]               # file names inside workflows_dir
+clean    = "clean.json"         # optional: removes speech bubbles / lettering
 outpaint = "outpaint.json"
 wan_i2v  = "wan_i2v.json"
 wan_flf  = "wan_flf2v.json"     # optional: first/last-frame bridging

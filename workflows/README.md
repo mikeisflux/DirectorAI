@@ -18,9 +18,24 @@ ComfyUI UI, mark a few nodes by title, and export them here.
 | File | Required titles | Optional titles |
 |---|---|---|
 | `wan_i2v.json` | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `clean.json` (optional) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `outpaint.json` (only if `reframe = "outpaint"`) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `OUTPAINT_PAD`, `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+
+## Removing speech bubbles: `clean.json`
+
+Pages with lettering are fine as input, and the bubbles help: the vision model
+reads them during `plan` to pick up dialogue. But video models turn leftover
+lettering into flickering garbage, so it should be gone before animation.
+
+If `clean.json` exists, `render` sends every panel through it before
+reframing. Use an instruction-based image-edit graph (the Qwen-Image-Edit or
+Flux Kontext templates under **Workflow > Browse Templates > Image**): title
+its Load Image node `INPUT_PANEL`, its Save Image node `OUTPUT_IMAGE`, and the
+node holding the edit instruction `POSITIVE_PROMPT`. The instruction comes from
+`clean_prompt` in `config.toml`. Cleaned panels are kept in `work/02_clean/`;
+check a few before rendering video.
 
 ## What each title goes on
 

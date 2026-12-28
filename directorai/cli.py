@@ -44,7 +44,7 @@ def cmd_check(cfg) -> int:
     report(cfg.input_dir.is_dir(), f"input folder {cfg.input_dir}/", "" if cfg.input_dir.is_dir() else "missing")
 
     required = ["wan_i2v"] + (["outpaint"] if cfg.reframe == "outpaint" else [])
-    for key in ("outpaint", "wan_i2v", "wan_flf", "ltx"):
+    for key in ("clean", "outpaint", "wan_i2v", "wan_flf", "ltx"):
         if key == "outpaint" and cfg.reframe != "outpaint":
             continue
         errs = check_workflow(cfg, key)
@@ -65,6 +65,9 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("plan", help="extract panels and write work/shot_list.json")
     p.add_argument("--no-vlm", action="store_true", help="skip the vision model; write placeholder prompts to edit by hand")
     p.add_argument("--force", action="store_true", help="re-direct every panel, discarding the existing shot list")
+
+    p.add_argument("--skip-front", type=int, metavar="N", help="pages to drop from the start of each PDF/CBZ/CBR (default: config, 2)")
+    p.add_argument("--skip-back", type=int, metavar="N", help="pages to drop from the end of each PDF/CBZ/CBR (default: config, 2)")
 
     p = sub.add_parser("render", help="render frames and clips for every shot that has none yet")
     p.add_argument("--shots", nargs="+", metavar="SHOT_ID", help="only these shots, e.g. shot_0007")
@@ -87,6 +90,11 @@ def main(argv: list[str] | None = None) -> int:
         from .render import clip_path, frame_path, run_render
 
         if args.command == "plan":
+            if args.skip_front is not None:
+                cfg.skip_front_pages = args.skip_front
+            if args.skip_back is not None:
+                cfg.skip_back_pages = args.skip_back
+            cfg.validate()
             run_plan(cfg, use_vlm=not args.no_vlm, force=args.force)
         elif args.command == "render":
             only = set(args.shots) if args.shots else None
@@ -95,6 +103,7 @@ def main(argv: list[str] | None = None) -> int:
                     parser.error("--redo needs --shots")
                 for sid in only:
                     frame_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
+                    (cfg.clean_dir / f"{sid}.png").unlink(missing_ok=True)
                     clip_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
             return 1 if run_render(cfg, only) else 0
         elif args.command == "assemble":

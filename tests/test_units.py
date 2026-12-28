@@ -54,6 +54,8 @@ def test_ingest_mixed_sources(tmp_path):
     (src / "script.md").write_text("PAGE 1\nhello", encoding="utf-8")
     pages = extract_pages(src, tmp_path / "pages")
     assert [p.name for p in pages] == [f"page_{i:04d}.png" for i in range(1, 5)]
+    # 2-page archive is too short to trim; loose images are never trimmed
+    assert len(extract_pages(src, tmp_path / "pages", 2, 2)) == 4
     assert read_script(src) == "PAGE 1\nhello"
     assert sorted(["p10", "p2", "p1"], key=natural_key) == ["p1", "p2", "p10"]
 
@@ -126,3 +128,24 @@ def test_config(tmp_path):
     p.write_text("bogus = 1\n")
     with pytest.raises(ValueError):
         load_config(p)
+
+
+def test_pdf_cover_skipping(tmp_path, capsys):
+    import fitz
+
+    src = tmp_path / "input"
+    src.mkdir()
+    doc = fitz.open()
+    for i in range(8):
+        doc.new_page(width=200, height=300).insert_text((20, 150), f"P{i + 1}", fontsize=40)
+    doc.save(src / "book.pdf")
+    assert len(extract_pages(src, tmp_path / "pages")) == 8
+    pages = extract_pages(src, tmp_path / "pages", skip_front=2, skip_back=2)
+    assert len(pages) == 4 and "using pages 3-6" in capsys.readouterr().out
+    # first kept page is PDF page 3: render page 3 directly and compare
+    want = fitz.open(src / "book.pdf")[2].get_pixmap(dpi=200)
+    got = cv2.imread(str(pages[0]))
+    assert got.shape[:2] == (want.height, want.width)
+    ref = np.frombuffer(want.samples, np.uint8).reshape(want.height, want.width, want.n)[:, :, :3]
+    assert np.array_equal(got[:, :, ::-1], ref)
+    assert len(extract_pages(src, tmp_path / "pages", skip_front=1, skip_back=0)) == 7

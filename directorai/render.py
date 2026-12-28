@@ -11,6 +11,7 @@ from .plan import load_shots
 
 # required and optional node titles per workflow
 TITLES = {
+    "clean": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT")),
     "outpaint": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT", "OUTPAINT_PAD")),
     "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
@@ -63,9 +64,27 @@ def build_prompt(cfg: Config, shot: dict, kind: str) -> str:
     return _with_style(cfg, prompt)
 
 
-def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | None, shot: dict) -> None:
+def _clean_panel(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict) -> Path:
+    """Run the text-removal workflow on a panel (cached). Returns the cleaned image path."""
+    dest = cfg.clean_dir / f"{shot['shot_id']}.png"
+    panel = Path(shot["panel_path"])
+    if dest.exists() and dest.stat().st_mtime >= panel.stat().st_mtime:
+        return dest
+    wf = copy.deepcopy(template)
+    comfy.set_image(wf, "INPUT_PANEL", client.upload_image(panel, f"directorai_{shot['shot_id']}_raw.png"))
+    comfy.set_text(wf, "POSITIVE_PROMPT", cfg.clean_prompt, required=False)
+    comfy.randomize_seeds(wf)
+    outputs = client.run(wf)
+    client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), dest)
+    return dest
+
+
+def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | None, shot: dict,
+                clean_template: dict | None = None) -> None:
     dest = frame_path(cfg, shot)
     panel = Path(shot["panel_path"])
+    if clean_template is not None:
+        panel = _clean_panel(cfg, client, clean_template, shot)
     if cfg.reframe == "blur":
         reframe.blur_fill(panel, dest, cfg.width, cfg.height)
         return
@@ -130,6 +149,13 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
     templates = {"wan_i2v": comfy.load_workflow(cfg.workflow_path("wan_i2v"))}
     if cfg.reframe == "outpaint":
         templates["outpaint"] = comfy.load_workflow(cfg.workflow_path("outpaint"))
+    if not cfg.workflow_path("clean").exists():
+        print(f"[render] {cfg.workflow_path('clean').name} not present: speech bubbles stay in the frames.")
+    elif errs := check_workflow(cfg, "clean"):
+        raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+    else:
+        templates["clean"] = comfy.load_workflow(cfg.workflow_path("clean"))
+        cfg.clean_dir.mkdir(parents=True, exist_ok=True)
     for key, wanted_by in (("wan_flf", "bridged"), ("ltx", "dialogue")):
         if not cfg.workflow_path(key).exists():
             print(f"[render] {cfg.workflow_path(key).name} not present: {wanted_by} shots fall back to plain Wan I2V.")
@@ -155,9 +181,9 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
             need_frames.setdefault(nxt_of[s["shot_id"]]["shot_id"], nxt_of[s["shot_id"]])
     todo = [s for s in shots if s["shot_id"] in need_frames and not frame_path(cfg, s).exists()]
     for i, s in enumerate(todo, start=1):
-        print(f"[frame {i}/{len(todo)}] {s['shot_id']} ({cfg.reframe})")
+        print(f"[frame {i}/{len(todo)}] {s['shot_id']} ({'clean + ' if 'clean' in templates else ''}{cfg.reframe})")
         try:
-            _make_frame(cfg, client, templates.get("outpaint"), s)
+            _make_frame(cfg, client, templates.get("outpaint"), s, templates.get("clean"))
         except (comfy.ComfyError, ValueError, OSError) as e:
             failed[s["shot_id"]] = f"frame: {e}"
             print(f"  ! {e}")
