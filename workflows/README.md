@@ -1,0 +1,44 @@
+# Workflows
+
+DirectorAI does not ship ComfyUI graphs: the right graph depends on your GPU,
+your model files and your LoRAs. Bring graphs that already work for you in the
+ComfyUI UI, mark a few nodes by title, and export them here.
+
+## How to prepare one
+
+1. Open a working graph in ComfyUI (the built-in templates under
+   **Workflow > Browse Templates > Video** are a good start for Wan 2.2 I2V,
+   Wan 2.2 FLF2V and LTX image-to-video).
+2. Run it once by hand to confirm it works on your machine.
+3. Rename the nodes listed below (right-click the node > **Title**).
+   Titles must match exactly.
+4. **Workflow > Export (API)** and save with the file name shown.
+5. Run `directorai check`.
+
+| File | Required titles | Optional titles |
+|---|---|---|
+| `wan_i2v.json` | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `outpaint.json` (only if `reframe = "outpaint"`) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `OUTPAINT_PAD`, `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
+| `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+
+## What each title goes on
+
+- `INPUT_IMAGE`, `INPUT_PANEL`, `FIRST_FRAME`, `LAST_FRAME`: a **Load Image** node.
+- `POSITIVE_PROMPT`, `NEGATIVE_PROMPT`: the text node holding the prompt
+  (CLIP Text Encode, or whatever prompt node the template uses). The text must
+  be typed into that node, not wired in from another node.
+- `OUTPUT_VIDEO`: the node that saves the video (Save Video, or Video Combine
+  from VideoHelperSuite). Save as mp4.
+- `OUTPUT_IMAGE`: the Save Image node.
+- `FRAME_COUNT`: the node with the `length` / `num_frames` input (for Wan,
+  the WanImageToVideo node). With it, each shot gets its own duration from the
+  shot list; without it, every clip has the length saved in the graph.
+- `OUTPAINT_PAD`: a **Pad Image for Outpainting** node. DirectorAI scales each
+  panel to fit the movie frame and writes the left/top/right/bottom padding
+  into this node, so panels of any shape end up at exactly 16:9. Without it,
+  the graph must do its own padding.
+
+Seeds are randomised on every job. The video graph should be set to the same
+aspect ratio as the movie (for example 832x480 or 1280x720 for a 16:9 movie);
+the final size and frame rate are conformed during `assemble`.

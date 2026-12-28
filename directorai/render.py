@@ -1,0 +1,189 @@
+"""Stage 2: shot_list.json -> widescreen frames -> video clips, via ComfyUI."""
+
+from __future__ import annotations
+
+import copy
+from pathlib import Path
+
+from . import comfy, reframe
+from .config import Config
+from .plan import load_shots
+
+# required and optional node titles per workflow
+TITLES = {
+    "outpaint": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT", "OUTPAINT_PAD")),
+    "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
+    "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
+    "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
+}
+
+
+def check_workflow(cfg: Config, key: str) -> list[str]:
+    """Return a list of problems with one workflow file (empty = fine)."""
+    path = cfg.workflow_path(key)
+    if not path.exists():
+        return [f"{path} is missing"]
+    try:
+        wf = comfy.load_workflow(path)
+        for title in TITLES[key][0]:
+            comfy.find_node(wf, title)
+    except comfy.ComfyError as e:
+        return [f"{path.name}: {e}"]
+    except ValueError as e:
+        return [f"{path.name}: not valid JSON ({e})"]
+    return []
+
+
+def frame_path(cfg: Config, shot: dict) -> Path:
+    return cfg.frames_dir / f"{shot['shot_id']}.png"
+
+
+def clip_path(cfg: Config, shot: dict) -> Path:
+    return cfg.clips_dir / f"{shot['shot_id']}.mp4"
+
+
+def shot_kind(shot: dict, has_next: bool, available: set[str]) -> str:
+    """Which video workflow renders this shot."""
+    if shot.get("bridge_with_next") and has_next and "wan_flf" in available:
+        return "wan_flf"
+    if shot.get("workflow_type") == "ltx_dialogue" and shot.get("dialogue_line") and "ltx" in available:
+        return "ltx"
+    return "wan_i2v"
+
+
+def _with_style(cfg: Config, text: str) -> str:
+    return f"{text.rstrip('. ')}. {cfg.style_prompt}" if cfg.style_prompt else text
+
+
+def build_prompt(cfg: Config, shot: dict, kind: str) -> str:
+    prompt = shot["motion_prompt"]
+    if kind == "ltx":
+        voice = shot.get("speaker_voice") or "natural voice"
+        prompt = f"{prompt.rstrip('. ')}. The character says in a {voice}: \"{shot['dialogue_line']}\""
+    return _with_style(cfg, prompt)
+
+
+def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | None, shot: dict) -> None:
+    dest = frame_path(cfg, shot)
+    panel = Path(shot["panel_path"])
+    if cfg.reframe == "blur":
+        reframe.blur_fill(panel, dest, cfg.width, cfg.height)
+        return
+    fitted = cfg.frames_dir / f"{shot['shot_id']}_fit.png"
+    left, top, right, bottom = reframe.fit_inside(panel, fitted, cfg.width, cfg.height)
+    try:
+        if left + top + right + bottom == 0:  # already the right shape
+            fitted.replace(dest)
+            return
+        wf = copy.deepcopy(template)
+        comfy.set_image(wf, "INPUT_PANEL", client.upload_image(fitted, f"directorai_{shot['shot_id']}_panel.png"))
+        comfy.set_padding(wf, left, top, right, bottom)
+        comfy.set_text(wf, "POSITIVE_PROMPT", _with_style(
+            cfg, "Seamless continuation of the scene and background, same art style, no text"), required=False)
+        comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
+        comfy.randomize_seeds(wf)
+        outputs = client.run(wf)
+        tmp = dest.with_name(dest.stem + "_dl.png")
+        client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), tmp)
+        reframe.cover_exact(tmp, cfg.width, cfg.height)
+        tmp.replace(dest)
+    finally:
+        fitted.unlink(missing_ok=True)
+
+
+def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, nxt: dict | None, kind: str) -> None:
+    wf = copy.deepcopy(template)
+    sid = shot["shot_id"]
+    first = client.upload_image(frame_path(cfg, shot), f"directorai_{sid}.png")
+    if kind == "wan_flf":
+        comfy.set_image(wf, "FIRST_FRAME", first)
+        comfy.set_image(wf, "LAST_FRAME", client.upload_image(frame_path(cfg, nxt), f"directorai_{nxt['shot_id']}.png"))
+    else:
+        comfy.set_image(wf, "INPUT_IMAGE", first)
+    comfy.set_text(wf, "POSITIVE_PROMPT", build_prompt(cfg, shot, kind))
+    comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
+    seconds = float(shot.get("duration_s") or cfg.default_duration)
+    if kind == "ltx":
+        comfy.set_frame_count(wf, comfy.snap_frames(seconds, cfg.ltx_fps, cfg.ltx_frame_step))
+    else:
+        comfy.set_frame_count(wf, comfy.snap_frames(seconds, cfg.wan_fps, cfg.wan_frame_step))
+    comfy.randomize_seeds(wf)
+    outputs = client.run(wf)
+    client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), clip_path(cfg, shot))
+
+
+def run_render(cfg: Config, only: set[str] | None = None) -> int:
+    """Render every missing frame and clip. Returns the number of failed shots."""
+    shots = load_shots(cfg.shot_list_path)
+    selected = [s for s in shots if not only or s["shot_id"] in only]
+    if only and len(selected) != len(only):
+        missing = only - {s["shot_id"] for s in selected}
+        raise ValueError(f"Unknown shot id(s): {', '.join(sorted(missing))}")
+    cfg.frames_dir.mkdir(parents=True, exist_ok=True)
+    cfg.clips_dir.mkdir(parents=True, exist_ok=True)
+
+    problems = check_workflow(cfg, "wan_i2v")
+    if cfg.reframe == "outpaint":
+        problems += check_workflow(cfg, "outpaint")
+    if problems:
+        raise RuntimeError("Workflow problems:\n  " + "\n  ".join(problems))
+    templates = {"wan_i2v": comfy.load_workflow(cfg.workflow_path("wan_i2v"))}
+    if cfg.reframe == "outpaint":
+        templates["outpaint"] = comfy.load_workflow(cfg.workflow_path("outpaint"))
+    for key, wanted_by in (("wan_flf", "bridged"), ("ltx", "dialogue")):
+        if not cfg.workflow_path(key).exists():
+            print(f"[render] {cfg.workflow_path(key).name} not present: {wanted_by} shots fall back to plain Wan I2V.")
+        elif errs := check_workflow(cfg, key):
+            raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+        else:
+            templates[key] = comfy.load_workflow(cfg.workflow_path(key))
+
+    client = comfy.ComfyClient(cfg.comfy_server, cfg.comfy_timeout)
+    try:
+        client.ping()
+    except Exception as e:
+        raise RuntimeError(f"Cannot reach ComfyUI at {cfg.comfy_server}. Is it running? ({e.__class__.__name__})") from e
+
+    failed: dict[str, str] = {}
+    nxt_of = {s["shot_id"]: (shots[i + 1] if i + 1 < len(shots) else None) for i, s in enumerate(shots)}
+    kinds = {s["shot_id"]: shot_kind(s, nxt_of[s["shot_id"]] is not None, set(templates)) for s in shots}
+
+    # Pass 1: widescreen frames. A bridged shot also needs the next shot's frame.
+    need_frames = {s["shot_id"]: s for s in selected if not clip_path(cfg, s).exists()}
+    for s in list(need_frames.values()):
+        if kinds[s["shot_id"]] == "wan_flf":
+            need_frames.setdefault(nxt_of[s["shot_id"]]["shot_id"], nxt_of[s["shot_id"]])
+    todo = [s for s in shots if s["shot_id"] in need_frames and not frame_path(cfg, s).exists()]
+    for i, s in enumerate(todo, start=1):
+        print(f"[frame {i}/{len(todo)}] {s['shot_id']} ({cfg.reframe})")
+        try:
+            _make_frame(cfg, client, templates.get("outpaint"), s)
+        except (comfy.ComfyError, ValueError, OSError) as e:
+            failed[s["shot_id"]] = f"frame: {e}"
+            print(f"  ! {e}")
+
+    # Pass 2: clips, grouped by model so ComfyUI swaps checkpoints as rarely as possible.
+    pending = [s for s in selected if not clip_path(cfg, s).exists() and s["shot_id"] not in failed]
+    done = 0
+    for kind in ("wan_i2v", "wan_flf", "ltx"):
+        for s in (p for p in pending if kinds[p["shot_id"]] == kind):
+            done += 1
+            sid, nxt = s["shot_id"], nxt_of[s["shot_id"]]
+            print(f"[clip {done}/{len(pending)}] {sid} ({kind})")
+            if kind == "wan_flf" and not frame_path(cfg, nxt).exists():
+                failed[sid] = f"clip: frame of {nxt['shot_id']} (bridge target) is missing"
+                print(f"  ! {failed[sid]}")
+                continue
+            try:
+                _make_clip(cfg, client, templates[kind], s, nxt, kind)
+            except (comfy.ComfyError, OSError) as e:
+                failed[sid] = f"clip: {e}"
+                print(f"  ! {e}")
+
+    have = sum(1 for s in shots if clip_path(cfg, s).exists())
+    print(f"[render] {have}/{len(shots)} clips on disk.")
+    if failed:
+        print(f"[render] {len(failed)} shot(s) failed; re-run `directorai render` to retry them:")
+        for sid, why in failed.items():
+            print(f"  {sid}: {why}")
+    return len(failed)

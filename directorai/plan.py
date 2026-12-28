@@ -1,0 +1,103 @@
+"""Stage 1: pages -> panels -> shot_list.json."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from . import vlm
+from .config import Config
+from .ingest import extract_pages, read_script
+from .panels import slice_page
+from .script import ScriptIndex
+
+
+def load_shots(path: Path) -> list[dict]:
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found. Run `directorai plan` first.")
+    shots = json.loads(path.read_text(encoding="utf-8"))
+    ids = [s.get("shot_id") for s in shots]
+    if None in ids or len(set(ids)) != len(ids):
+        raise ValueError(f"{path}: every shot needs a unique 'shot_id'.")
+    return shots
+
+
+def save_shots(path: Path, shots: list[dict]) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(shots, indent=2, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[dict]:
+    pages = extract_pages(cfg.input_dir, cfg.pages_dir)
+    if not pages:
+        raise RuntimeError(f"No comic pages found in {cfg.input_dir}/ (png, jpg, webp, cbz, cbr, pdf).")
+    script = ScriptIndex(read_script(cfg.input_dir))
+    print(f"[ingest] {len(pages)} pages; script: "
+          + (f"{len(script.script)} chars, {'PAGE headings found' if script.has_page_headings else 'no PAGE headings, aligning by position'}"
+             if script.script else "none found"))
+
+    for old in cfg.panels_dir.glob("p*_panel*.png") if cfg.panels_dir.exists() else []:
+        old.unlink()
+    records: list[dict] = []
+    for page_no, page in enumerate(pages, start=1):
+        records += slice_page(page, page_no, cfg.panels_dir, cfg.min_panel_area, cfg.reading_order == "rtl")
+    print(f"[panels] {len(records)} panels. Check the numbered overlays in {cfg.panels_dir / '_debug'}/")
+
+    # Keep hand edits: reuse existing entries for panels we already directed.
+    previous: dict[str, dict] = {}
+    if cfg.shot_list_path.exists() and not force:
+        try:
+            previous = {s["panel_path"]: s for s in load_shots(cfg.shot_list_path)}
+        except (ValueError, KeyError, json.JSONDecodeError):
+            previous = {}
+
+    shots: list[dict] = []
+    used_on_page: list[str] = []
+    vlm_down = not use_vlm
+    for i, rec in enumerate(records):
+        if rec["panel"] == 1:
+            used_on_page = []
+        shot_id = f"shot_{i + 1:04d}"
+        old = previous.get(rec["panel_path"])
+        if old and not old.get("needs_review"):
+            shot = {**old, **rec, "shot_id": shot_id}
+            print(f"  {shot_id}  kept from existing shot list")
+        else:
+            if vlm_down:
+                data = vlm.fallback_shot("no vision model used" if not use_vlm else "Ollama unreachable")
+            else:
+                try:
+                    data = vlm.analyze_panel(
+                        Path(rec["panel_path"]),
+                        script.excerpt(rec["page"], i / max(1, len(records) - 1)),
+                        used_on_page,
+                        ollama_url=cfg.ollama_url,
+                        model=cfg.ollama_model,
+                        position=f"page {rec['page']}, panel {rec['panel']} of {rec['panels_on_page']}",
+                    )
+                except vlm.VLMError as e:
+                    print(f"  ! {shot_id}: {e}")
+                    data = vlm.fallback_shot(str(e))
+                    if "cannot reach Ollama" in str(e):
+                        vlm_down = True
+                        print("  ! Ollama is not reachable; remaining shots get placeholder prompts.")
+            shot = {"shot_id": shot_id, **rec, **vlm.normalize_shot(data, cfg.default_duration)}
+            tag = "REVIEW" if shot.get("needs_review") else shot["workflow_type"]
+            print(f"  {shot_id}  p{rec['page']}/{rec['panel']}  {tag:12s} {shot['motion_prompt'][:70]}")
+        if shot.get("dialogue_line"):
+            used_on_page.append(shot["dialogue_line"])
+        shots.append(shot)
+        if i % 10 == 9:
+            cfg.work_dir.mkdir(parents=True, exist_ok=True)
+            save_shots(cfg.shot_list_path, shots)
+
+    if shots:
+        shots[-1]["bridge_with_next"] = False
+    save_shots(cfg.shot_list_path, shots)
+    n_review = sum(1 for s in shots if s.get("needs_review"))
+    est = sum(s["duration_s"] for s in shots)
+    print(f"[plan] {len(shots)} shots (~{est / 60:.1f} min of footage) -> {cfg.shot_list_path}")
+    if n_review:
+        print(f"[plan] {n_review} shots are marked needs_review: edit their prompts, or fix the cause and re-run plan.")
+    return shots

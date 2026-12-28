@@ -1,0 +1,184 @@
+"""End-to-end run against fake ComfyUI + Ollama servers (needs ffmpeg for the final stage)."""
+import json
+import shutil
+import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import cv2
+import pytest
+
+from directorai.cli import main
+from test_units import make_page
+
+pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
+
+
+def api_workflow(kind):
+    img_titles = {"outpaint": ["INPUT_PANEL"], "flf": ["FIRST_FRAME", "LAST_FRAME"]}.get(kind, ["INPUT_IMAGE"])
+    wf = {str(i): {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": t}}
+          for i, t in enumerate(img_titles, start=1)}
+    wf["10"] = {"class_type": "CLIPTextEncode", "inputs": {"text": ""}, "_meta": {"title": "POSITIVE_PROMPT"}}
+    wf["11"] = {"class_type": "KSampler", "inputs": {"seed": 1}, "_meta": {"title": "KSampler"}}
+    if kind == "outpaint":
+        wf["12"] = {"class_type": "ImagePadForOutpaint",
+                    "inputs": {"left": 0, "top": 0, "right": 0, "bottom": 0}, "_meta": {"title": "OUTPAINT_PAD"}}
+        wf["20"] = {"class_type": "SaveImage", "inputs": {}, "_meta": {"title": "OUTPUT_IMAGE"}}
+    else:
+        wf["12"] = {"class_type": "X", "inputs": {"length": 81}, "_meta": {"title": "FRAME_COUNT"}}
+        wf["20"] = {"class_type": kind, "inputs": {}, "_meta": {"title": "OUTPUT_VIDEO"}}
+    return wf
+
+
+@pytest.fixture
+def servers(tmp_path):
+    media = tmp_path / "media"
+    media.mkdir()
+    cv2.imwrite(str(media / "frame.png"), make_page()[:540, :960])
+    base = ["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=832x480:rate=16:duration=1"]
+    subprocess.run(base + ["-pix_fmt", "yuv420p", str(media / "silent.mp4")], check=True)
+    subprocess.run(base + ["-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-pix_fmt", "yuv420p",
+                           "-c:a", "aac", str(media / "talk.mp4")], check=True)
+    state = {"prompts": {}, "fail_once": {"shot_0002"}, "ollama_calls": []}
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def _json(self, obj, code=200):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.path == "/system_stats":
+                return self._json({})
+            if self.path.startswith("/history/"):
+                pid = self.path.rsplit("/", 1)[1]
+                wf = state["prompts"][pid]
+                out = wf["20"]
+                first = wf["1"]["inputs"]["image"]
+                if out["_meta"]["title"] == "OUTPUT_VIDEO" and any(s in first for s in state["fail_once"]):
+                    state["fail_once"].clear()
+                    return self._json({pid: {"status": {"status_str": "error", "completed": False, "messages": [
+                        ["execution_error", {"node_type": "KSampler", "exception_message": "CUDA out of memory"}]]},
+                        "outputs": {}}})
+                name = {"SaveImage": "frame.png", "ltx": "talk.mp4"}.get(out["class_type"], "silent.mp4")
+                return self._json({pid: {"status": {"status_str": "success", "completed": True},
+                                         "outputs": {"20": {"images": [{"filename": name, "subfolder": "", "type": "output"}]}}}})
+            if self.path.startswith("/view"):
+                name = self.path.split("filename=")[1].split("&")[0]
+                data = (media / name).read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            self._json({}, 404)
+
+        def do_POST(self):
+            raw = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path == "/upload/image":
+                name = raw.split(b'filename="')[1].split(b'"')[0].decode()
+                return self._json({"name": name, "subfolder": "", "type": "input"})
+            if self.path == "/prompt":
+                pid = f"p{len(state['prompts'])}"
+                state["prompts"][pid] = json.loads(raw)["prompt"]
+                return self._json({"prompt_id": pid})
+            if self.path == "/api/chat":
+                req = json.loads(raw)
+                n = len(state["ollama_calls"])
+                state["ollama_calls"].append(req["messages"][1]["content"])
+                shot = [
+                    {"workflow_type": "wan_i2v", "motion_prompt": "She walks in", "dialogue_line": "",
+                     "duration_s": 4, "bridge_with_next": True},
+                    {"workflow_type": "ltx_dialogue", "motion_prompt": "He turns", "dialogue_line": "Hello there",
+                     "speaker_voice": "deep voice", "duration_s": 5, "bridge_with_next": False},
+                    {"workflow_type": "wan_i2v", "motion_prompt": "Wide shot", "dialogue_line": "",
+                     "duration_s": 3, "bridge_with_next": True},
+                ][n % 3]
+                return self._json({"message": {"content": json.dumps(shot)}})
+            self._json({}, 404)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"127.0.0.1:{srv.server_address[1]}", state
+    srv.shutdown()
+
+
+def test_full_pipeline(tmp_path, servers, monkeypatch, capsys):
+    addr, state = servers
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "input/script.md").write_text("PAGE 1\nHIM: Hello there\n")
+    (tmp_path / "workflows").mkdir()
+    for name, kind in (("outpaint", "outpaint"), ("wan_i2v", "wan"), ("wan_flf2v", "flf"), ("ltx_dialogue", "ltx")):
+        (tmp_path / f"workflows/{name}.json").write_text(json.dumps(api_workflow(kind)))
+    (tmp_path / "config.toml").write_text(
+        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nstyle_prompt = "anime"\n')
+
+    assert main(["plan"]) == 0
+    shots = json.loads((tmp_path / "work/shot_list.json").read_text())
+    assert [s["workflow_type"] for s in shots] == ["wan_i2v", "ltx_dialogue", "wan_i2v"]
+    assert shots[0]["bridge_with_next"] is True and shots[2]["bridge_with_next"] is False  # last never bridges
+    assert "HIM: Hello there" in state["ollama_calls"][0]
+    assert "Hello there" in state["ollama_calls"][2].split("already used")[1]
+
+    # shot 2's first attempt hits a simulated OOM: render reports failure, the rest still renders
+    assert main(["render"]) == 1
+    assert "CUDA out of memory" in capsys.readouterr().out
+    assert sorted(p.name for p in (tmp_path / "work/04_clips").iterdir()) == ["shot_0001.mp4", "shot_0003.mp4"]
+    assert cv2.imread("work/03_frames/shot_0001.png").shape[:2] == (720, 1280)
+
+    sent = list(state["prompts"].values())
+    pad = next(w for w in sent if "12" in w and w["12"]["class_type"] == "ImagePadForOutpaint")["12"]["inputs"]
+    assert pad["left"] + pad["right"] > 0 and pad["top"] == pad["bottom"] == 0
+    flf = next(w for w in sent if w["20"]["class_type"] == "flf")
+    assert "shot_0001" in flf["1"]["inputs"]["image"] and "shot_0002" in flf["2"]["inputs"]["image"]
+    assert flf["12"]["inputs"]["length"] == 65 and flf["11"]["inputs"]["seed"] != 1
+    assert flf["10"]["inputs"]["text"] == "She walks in. anime"
+
+    n_before = len(state["prompts"])
+    assert main(["render"]) == 0                      # resume: only the failed shot is retried
+    assert len(state["prompts"]) == n_before + 1
+    ltx = list(state["prompts"].values())[-1]
+    assert ltx["20"]["class_type"] == "ltx" and 'deep voice: "Hello there"' in ltx["10"]["inputs"]["text"]
+    assert ltx["12"]["inputs"]["length"] == 121
+
+    assert main(["assemble"]) == 0
+    info = json.loads(subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,width,height,r_frame_rate",
+         "-of", "json", "output/rough_cut.mp4"], capture_output=True, text=True, check=True).stdout)
+    video = next(s for s in info["streams"] if s["codec_type"] == "video")
+    assert (video["width"], video["height"], video["r_frame_rate"]) == (1280, 720, "24/1")
+    assert any(s["codec_type"] == "audio" for s in info["streams"])
+    assert 2.8 < float(info["format"]["duration"]) < 3.3
+    edl = (tmp_path / "output/rough_cut.edl").read_text()
+    assert edl.count("FROM CLIP NAME") == 3 and "00:00:02:00 00:00:03:00" in edl
+
+    # re-planning keeps the existing (possibly hand-edited) shots without calling the model again
+    calls = len(state["ollama_calls"])
+    assert main(["plan"]) == 0 and len(state["ollama_calls"]) == calls
+
+
+def test_blur_reframe_without_vlm(tmp_path, servers, monkeypatch):
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows/wan_i2v.json").write_text(json.dumps(api_workflow("wan")))
+    (tmp_path / "config.toml").write_text(f'comfy_server = "{addr}"\nreframe = "blur"\n')
+    assert main(["plan", "--no-vlm"]) == 0
+    assert not state["ollama_calls"]
+    assert main(["render", "--shots", "shot_0002"]) == 0
+    assert [p.name for p in (tmp_path / "work/04_clips").iterdir()] == ["shot_0002.mp4"]
+    assert cv2.imread("work/03_frames/shot_0002.png").shape[:2] == (720, 1280)
+    assert all(w["20"]["class_type"] == "wan" for w in state["prompts"].values())
+    assert main(["render", "--shots", "shot_9999"]) == 1

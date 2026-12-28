@@ -1,0 +1,108 @@
+from __future__ import annotations
+
+import tomllib
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+
+DEFAULT_WORKFLOWS = {
+    "outpaint": "outpaint.json",
+    "wan_i2v": "wan_i2v.json",
+    "wan_flf": "wan_flf2v.json",
+    "ltx": "ltx_dialogue.json",
+}
+
+
+@dataclass
+class Config:
+    comfy_server: str = "127.0.0.1:8188"
+    ollama_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5vl:7b"
+
+    input_dir: Path = Path("input")
+    work_dir: Path = Path("work")
+    output_dir: Path = Path("output")
+    workflows_dir: Path = Path("workflows")
+
+    width: int = 1280
+    height: int = 720
+    fps: int = 24
+
+    reframe: str = "outpaint"
+    reading_order: str = "ltr"
+    min_panel_area: float = 0.035
+
+    default_duration: float = 5.0
+    style_prompt: str = ""
+    negative_prompt: str = (
+        "text, speech bubble, caption, watermark, comic panel border, "
+        "extra limbs, deformed, blurry, static frame"
+    )
+
+    wan_fps: int = 16
+    wan_frame_step: int = 4
+    ltx_fps: int = 24
+    ltx_frame_step: int = 8
+
+    comfy_timeout: int = 3600
+    workflows: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WORKFLOWS))
+
+    # --- derived paths -------------------------------------------------
+    @property
+    def pages_dir(self) -> Path:
+        return self.work_dir / "01_pages"
+
+    @property
+    def panels_dir(self) -> Path:
+        return self.work_dir / "02_panels"
+
+    @property
+    def frames_dir(self) -> Path:
+        return self.work_dir / "03_frames"
+
+    @property
+    def clips_dir(self) -> Path:
+        return self.work_dir / "04_clips"
+
+    @property
+    def normalized_dir(self) -> Path:
+        return self.work_dir / "05_normalized"
+
+    @property
+    def shot_list_path(self) -> Path:
+        return self.work_dir / "shot_list.json"
+
+    def workflow_path(self, key: str) -> Path:
+        return self.workflows_dir / self.workflows[key]
+
+    def validate(self) -> None:
+        if self.reframe not in ("outpaint", "blur"):
+            raise ValueError(f"reframe must be 'outpaint' or 'blur', got {self.reframe!r}")
+        if self.reading_order not in ("ltr", "rtl"):
+            raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
+        if self.width % 2 or self.height % 2:
+            raise ValueError("width and height must be even numbers")
+
+
+def load_config(path: Path | None) -> Config:
+    """Load config.toml (if present) over the defaults."""
+    cfg = Config()
+    if path is None:
+        path = Path("config.toml")
+        if not path.exists():
+            return cfg
+    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+    known = {f.name: f for f in fields(Config)}
+    for key, value in data.items():
+        if key not in known:
+            raise ValueError(f"Unknown config key {key!r} in {path}")
+        if key == "workflows":
+            unknown = set(value) - set(DEFAULT_WORKFLOWS)
+            if unknown:
+                raise ValueError(f"Unknown workflow key(s) {sorted(unknown)} in {path}")
+            cfg.workflows.update(value)
+        elif key.endswith("_dir"):
+            setattr(cfg, key, Path(value))
+        else:
+            setattr(cfg, key, value)
+    cfg.validate()
+    return cfg
