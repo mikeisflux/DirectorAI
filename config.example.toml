@@ -6,7 +6,7 @@ ollama_url   = "http://127.0.0.1:11434"
 # adult pages, swap in an uncensored vision model you trust.
 ollama_model = "qwen2.5vl:7b"
 
-input_dir     = "input"      # comic pages / archives + script (.txt / .md)
+input_dir     = "input"      # comic pages / archives + script (.docx / .txt / .md)
 work_dir      = "work"
 output_dir    = "output"
 workflows_dir = "workflows"

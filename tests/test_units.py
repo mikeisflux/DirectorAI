@@ -231,3 +231,46 @@ def test_double_width_pdf_page(tmp_path):
     meta = load_page_meta(tmp_path / "pages")
     assert [m["spread"] for m in meta] == [False, True, False]
     assert [m["script_pages"] for m in meta] == [[1], [2, 3], [4]]
+
+
+def test_word_script(tmp_path):
+    import zipfile
+
+    from directorai.ingest import read_script
+    from directorai.script import ScriptIndex
+
+    w = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+    par = lambda *runs: "<w:p>" + "".join(f"<w:r><w:t>{r}</w:t></w:r>" for r in runs) + "</w:p>"
+    body = (par("PAGE ", "1") + par("MARA: You came", " back.") + "<w:p><w:r><w:t>Panel 2</w:t><w:tab/><w:t>Rain</w:t><w:br/><w:t>falls</w:t></w:r></w:p>"
+            + "<w:tbl><w:tr><w:tc>" + par("PAGE 2") + "</w:tc><w:tc>" + par("DEX: I did &amp; I stay.") + "</w:tc></w:tr></w:tbl>"
+            + "<w:sectPr/>")
+    with zipfile.ZipFile(tmp_path / "script.docx", "w") as zf:
+        zf.writestr("word/document.xml", f"<w:document {w}><w:body>{body}</w:body></w:document>")
+    (tmp_path / "~$script.docx").write_bytes(b"lock file, not a zip")
+    (tmp_path / "z_notes.txt").write_text("PAGE 3\nThe end.")
+    text = read_script(tmp_path)
+    assert text.startswith("PAGE 1\nMARA: You came back.\nPanel 2\tRain\nfalls\nPAGE 2\tDEX: I did & I stay.")
+    pages = ScriptIndex(text).pages
+    assert sorted(pages) == [1, 2, 3] and "MARA" in pages[1] and "DEX" in pages[2]
+
+    (tmp_path / "broken.docx").write_bytes(b"not a zip")
+    try:
+        read_script(tmp_path)
+        raise AssertionError("expected a clear error")
+    except RuntimeError as e:
+        assert "broken.docx" in str(e)
+
+
+def test_bracketed_pages_and_numbered_panels():
+    from directorai.script import ScriptIndex
+
+    idx = ScriptIndex("Title\n\n[PAGE 1]\nLAYOUT: Two panels.\nPanel 1 (Top):\nA garage.\nJosh: \"Hi.\"\n"
+                      "Panel 2 (Bottom):\nMary Jo: \"Cold.\"\n\n[PAGE 2]\nPanel 1:\nNight.\nPanel 3:\nOdd numbering.\n")
+    assert sorted(idx.pages) == [1, 2] and idx.has_page_headings
+    one = idx.excerpt(1, 0, panel=1, panels_on_page=2)
+    assert "LAYOUT: Two panels." in one and "Josh" in one and "Mary Jo" not in one
+    two = idx.excerpt(1, 0, panel=2, panels_on_page=2)
+    assert "LAYOUT" in two and "Mary Jo" in two and "Josh" not in two
+    assert "Josh" in idx.excerpt(1, 0, panel=1, panels_on_page=3) and "Mary Jo" in idx.excerpt(1, 0, panel=1, panels_on_page=3)
+    assert "Odd numbering" in idx.excerpt(2, 0, panel=1, panels_on_page=2)     # 1, 3 is not 1..2: whole page
+    assert "Josh" in idx.excerpt(1, 0) and "Mary Jo" in idx.excerpt(1, 0)

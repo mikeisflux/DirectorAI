@@ -76,7 +76,11 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
                     data = vlm.analyze_panel(
                         Path(rec["panel_path"]),
                         "\n\n".join(filter(None, dict.fromkeys(
-                            script.excerpt(n, i / max(1, len(records) - 1)) for n in rec["script_pages"]))),
+                            # a spread's panels run across two script pages, so only single pages are narrowed
+                            script.excerpt(n, i / max(1, len(records) - 1),
+                                           **({"panel": rec["panel"], "panels_on_page": rec["panels_on_page"]}
+                                              if len(rec["script_pages"]) == 1 else {}))
+                            for n in rec["script_pages"]))),
                         used_on_page,
                         ollama_url=cfg.ollama_url,
                         model=cfg.ollama_model,

@@ -137,7 +137,7 @@ class App:
     def save_upload(self, name: str, stream, length: int) -> str:
         name = Path(unquote(name)).name
         if not name or Path(name).suffix.lower() not in BOOK_EXTS | IMAGE_EXTS | SCRIPT_EXTS:
-            raise ApiError("Use PDF, CBZ, CBR, PNG, JPG or WebP for pages and TXT or MD for the script.")
+            raise ApiError("Use PDF, CBZ, CBR, PNG, JPG or WebP for pages and DOCX, TXT or MD for the script. An old .doc file must be re-saved as .docx in Word.")
         cfg = self.cfg()
         cfg.input_dir.mkdir(parents=True, exist_ok=True)
         tmp = cfg.input_dir / (name + ".uploading")

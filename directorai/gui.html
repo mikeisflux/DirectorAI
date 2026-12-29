@@ -199,7 +199,7 @@ async function renderSetup(main) {
     }
     drop.textContent = DROP_TEXT; await refreshState(); drawFiles(); loadChecks();
   };
-  const DROP_TEXT = "Drop your comic (PDF, CBZ, CBR or page images) and script (TXT or MD) here, or click to choose";
+  const DROP_TEXT = "Drop your comic (PDF, CBZ, CBR or page images) and script (Word DOCX, TXT or MD) here, or click to choose";
   const picker = h("input", {type: "file", multiple: true, hidden: true, onchange: e => upload(e.target.files)});
   const drop = h("div", {class: "drop", onclick: () => picker.click(),
     ondragover: e => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),

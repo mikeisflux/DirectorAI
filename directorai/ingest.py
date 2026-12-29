@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
-SCRIPT_EXTS = {".txt", ".md"}
+SCRIPT_EXTS = {".txt", ".md", ".docx"}
 
 
 def natural_key(name: str) -> list:
@@ -247,10 +247,50 @@ def load_page_meta(pages_dir: Path) -> list[dict]:
     return json.loads((pages_dir / "pages.json").read_text(encoding="utf-8"))
 
 
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+
+
+def read_docx(path: Path) -> str:
+    """Plain text of a Word document: one line per paragraph, table cells separated by tabs."""
+    import xml.etree.ElementTree as ET
+
+    try:
+        with zipfile.ZipFile(path) as zf:
+            root = ET.fromstring(zf.read("word/document.xml"))
+    except (zipfile.BadZipFile, KeyError, ET.ParseError) as e:
+        raise RuntimeError(f"{path.name} could not be read as a Word document ({e.__class__.__name__}). "
+                           "Re-save it as .docx from Word, or as plain text.") from e
+
+    def text_of(par) -> str:
+        out = []
+        for el in par.iter():
+            if el.tag == _W + "t":
+                out.append(el.text or "")
+            elif el.tag == _W + "tab":
+                out.append("\t")
+            elif el.tag in (_W + "br", _W + "cr"):
+                out.append("\n")
+        return "".join(out)
+
+    lines = []
+    body = root.find(_W + "body")
+    for block in (body if body is not None else root):
+        if block.tag == _W + "p":
+            lines.append(text_of(block))
+        elif block.tag == _W + "tbl":
+            for row in block.iter(_W + "tr"):
+                cells = ["\n".join(text_of(p) for p in cell.iter(_W + "p")) for cell in row.iter(_W + "tc")]
+                lines.append("\t".join(c.strip() for c in cells))
+    return "\n".join(lines)
+
+
 def read_script(input_dir: Path) -> str:
-    """Concatenate every .txt/.md file in the input folder (natural order)."""
+    """Concatenate every .txt/.md/.docx file in the input folder (natural order)."""
     files = sorted(
-        (p for p in input_dir.iterdir() if p.is_file() and p.suffix.lower() in SCRIPT_EXTS),
+        # "~$name.docx" is the lock file Word keeps next to an open document
+        (p for p in input_dir.iterdir()
+         if p.is_file() and p.suffix.lower() in SCRIPT_EXTS and not p.name.startswith("~$")),
         key=lambda p: natural_key(p.name),
     )
-    return "\n\n".join(p.read_text(encoding="utf-8", errors="replace") for p in files)
+    return "\n\n".join(read_docx(p) if p.suffix.lower() == ".docx" else p.read_text(encoding="utf-8", errors="replace")
+                       for p in files)

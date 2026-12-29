@@ -71,8 +71,9 @@ Then:
 
    With `PAGE n` headings in the script, page 1 is the first page that is kept,
    skipped pages are not counted, and a spread counts as two pages.
-2. Put the script next to them as `.txt` or `.md`. If it has `PAGE 1`,
-   `PAGE 2` ... headings, each panel is matched against its own page's text;
+2. Put the script next to them as a Word `.docx`, `.txt` or `.md`. If it has `PAGE 1`,
+   `PAGE 2` ... headings (`[PAGE 1]` works too), each panel is matched against its own page's text,
+   and against its own `Panel 1`, `Panel 2` ... part when the script numbers as many panels as the page has;
    otherwise the script is aligned by position through the comic.
 3. Export your ComfyUI graphs into `workflows/`; see
    [workflows/README.md](workflows/README.md).
