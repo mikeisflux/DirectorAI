@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 from pathlib import Path
 
-from . import comfy, reframe
+from . import comfy, reframe, voice
 from .config import Config
 from .plan import load_shots
 
@@ -17,6 +17,7 @@ TITLES = {
     "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
+    "tts": (("TTS_TEXT", "VOICE_SAMPLE", "OUTPUT_AUDIO"), ()),
 }
 
 
@@ -44,11 +45,12 @@ def clip_path(cfg: Config, shot: dict) -> Path:
     return cfg.clips_dir / f"{shot['shot_id']}.mp4"
 
 
-def shot_kind(shot: dict, has_next: bool, available: set[str]) -> str:
-    """Which video workflow renders this shot."""
+def shot_kind(shot: dict, has_next: bool, available: set[str], voiced: bool = False) -> str:
+    """Which video workflow renders this shot. A voiced shot gets its sound from the character's
+    voice clip, so it never goes to LTX (which would invent a voice of its own)."""
     if shot.get("bridge_with_next") and has_next and "wan_flf" in available:
         return "wan_flf"
-    if shot.get("workflow_type") == "ltx_dialogue" and shot.get("dialogue_line") and "ltx" in available:
+    if not voiced and shot.get("workflow_type") == "ltx_dialogue" and shot.get("dialogue_line") and "ltx" in available:
         return "ltx"
     return "wan_i2v"
 
@@ -141,7 +143,8 @@ def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | 
         fitted.unlink(missing_ok=True)
 
 
-def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, nxt: dict | None, kind: str) -> None:
+def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, nxt: dict | None, kind: str,
+               min_seconds: float = 0.0) -> None:
     wf = copy.deepcopy(template)
     sid = shot["shot_id"]
     first = client.upload_image(frame_path(cfg, shot), f"directorai_{sid}.png")
@@ -152,7 +155,7 @@ def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dic
         comfy.set_image(wf, "INPUT_IMAGE", first)
     comfy.set_text(wf, "POSITIVE_PROMPT", build_prompt(cfg, shot, kind))
     comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
-    seconds = float(shot.get("duration_s") or cfg.default_duration)
+    seconds = max(float(shot.get("duration_s") or cfg.default_duration), min_seconds)
     if kind == "ltx":
         comfy.set_frame_count(wf, comfy.snap_frames(seconds, cfg.ltx_fps, cfg.ltx_frame_step))
     else:
@@ -199,6 +202,13 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
         else:
             templates[key] = comfy.load_workflow(cfg.workflow_path(key))
 
+    if cfg.workflow_path("tts").exists():
+        if errs := check_workflow(cfg, "tts"):
+            raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+        templates["tts"] = comfy.load_workflow(cfg.workflow_path("tts"))
+    elif cfg.voices:
+        print(f"[render] {cfg.workflow_path('tts').name} not present: the character voice clips are not used.")
+
     client = comfy.ComfyClient(cfg.comfy_server, cfg.comfy_timeout)
     try:
         client.ping()
@@ -207,7 +217,21 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
 
     failed: dict[str, str] = {}
     nxt_of = {s["shot_id"]: (shots[i + 1] if i + 1 < len(shots) else None) for i, s in enumerate(shots)}
-    kinds = {s["shot_id"]: shot_kind(s, nxt_of[s["shot_id"]] is not None, set(templates)) for s in shots}
+    voiced = {s["shot_id"]: "tts" in templates and voice.wanted(cfg, s) is not None for s in shots}
+    kinds = {s["shot_id"]: shot_kind(s, nxt_of[s["shot_id"]] is not None, set(templates), voiced[s["shot_id"]])
+             for s in shots}
+
+    # Pass 0: spoken lines, each in its character's voice. Done first so clips can be made long enough.
+    voice_failed: dict[str, str] = {}
+    todo = [s for s in selected if voiced[s["shot_id"]] and voice.voice_path(cfg, s) is None]
+    uploaded: dict[str, str] = {}
+    for i, s in enumerate(todo, start=1):
+        print(f"[voice {i}/{len(todo)}] {s['shot_id']} ({voice.speaker_of(cfg, s)})")
+        try:
+            voice.make_voice(cfg, client, templates["tts"], s, uploaded)
+        except (comfy.ComfyError, OSError) as e:
+            voice_failed[s["shot_id"]] = f"voice: {e}"
+            print(f"  ! {e}")
 
     # Pass 1: widescreen frames. A bridged shot also needs the next shot's frame.
     need_frames = {s["shot_id"]: s for s in selected if not clip_path(cfg, s).exists()}
@@ -238,13 +262,17 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
                 print(f"  ! {failed[sid]}")
                 continue
             try:
-                _make_clip(cfg, client, templates[kind], s, nxt, kind)
+                line = voice.voice_path(cfg, s) if voiced[sid] else None
+                # room for the whole line, within what the video model handles in one clip
+                need = min(10.0, (voice.seconds(line) or 0.0) + 0.4) if line else 0.0
+                _make_clip(cfg, client, templates[kind], s, nxt, kind, need)
             except (comfy.ComfyError, OSError) as e:
                 failed[sid] = f"clip: {e}"
                 print(f"  ! {e}")
 
     have = sum(1 for s in shots if clip_path(cfg, s).exists())
     print(f"[render] {have}/{len(shots)} clips on disk.")
+    failed = {**voice_failed, **failed}
     if failed:
         print(f"[render] {len(failed)} shot(s) failed; re-run `directorai render` to retry them:")
         for sid, why in failed.items():

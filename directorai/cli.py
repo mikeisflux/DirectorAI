@@ -39,7 +39,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p = sub.add_parser("render", help="render frames and clips for every shot that has none yet")
     p.add_argument("--shots", nargs="+", metavar="SHOT_ID", help="only these shots, e.g. shot_0007")
-    p.add_argument("--redo", action="store_true", help="with --shots: delete their existing frames/clips first")
+    p.add_argument("--redo", action="store_true", help="with --shots: delete their existing frames, clips and voice lines first")
 
     p = sub.add_parser("assemble", help="conform clips, stitch the movie, write an EDL")
     p.add_argument("--name", default="rough_cut", help="output file name without extension")
@@ -64,6 +64,7 @@ def main(argv: list[str] | None = None) -> int:
         from .assemble import run_assemble
         from .plan import run_plan
         from .render import clip_path, frame_path, run_render
+        from .voice import forget
 
         if args.command == "plan":
             if args.skip_front is not None:
@@ -87,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                     frame_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     (cfg.clean_dir / f"{sid}.png").unlink(missing_ok=True)
                     clip_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
+                    forget(cfg, sid)
             return 1 if run_render(cfg, only) else 0
         elif args.command == "assemble":
             run_assemble(cfg, args.name)

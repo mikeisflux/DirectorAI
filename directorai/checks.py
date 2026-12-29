@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from pathlib import Path
 
 import requests
 
@@ -10,7 +11,7 @@ from . import comfy
 from .config import Config
 from .render import check_workflow
 
-WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "ltx")
+WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "ltx", "tts")
 
 
 def required_workflows(cfg: Config) -> list[str]:
@@ -51,4 +52,6 @@ def run_checks(cfg: Config) -> list[dict]:
         optional_missing = key not in required and not cfg.workflow_path(key).exists()
         report(not errs, f"workflow {key}",
                "; ".join(errs) + (" (optional)" if optional_missing else ""), fatal=not optional_missing)
+    for name, clip in cfg.voices.items():
+        report(Path(clip).is_file(), f"voice clip for {name}", f"{clip} is missing", fatal=False)
     return results

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import voice
 from .config import Config
 from .plan import load_shots
 from .render import clip_path
@@ -21,29 +22,47 @@ def _run(cmd: list[str]) -> None:
 
 def probe(path: Path) -> dict:
     out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", str(path)],
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=codec_type,duration", "-of", "json", str(path)],
         capture_output=True, text=True, check=True,
     ).stdout
     data = json.loads(out)
+    picture = [s.get("duration") for s in data.get("streams", []) if s["codec_type"] == "video"]
+    try:
+        video = float(picture[0])
+    except (IndexError, TypeError, ValueError):  # some containers only give the file's length
+        video = float(data["format"]["duration"])
     return {
         "duration": float(data["format"]["duration"]),
+        "video": video,
         "has_audio": any(s["codec_type"] == "audio" for s in data.get("streams", [])),
     }
 
 
-def normalize_clip(src: Path, dest: Path, cfg: Config) -> None:
-    """Re-encode to the movie's size/fps with a stereo 48 kHz track (silent if the clip has none)."""
+def normalize_clip(src: Path, dest: Path, cfg: Config, line: Path | None = None) -> None:
+    """Re-encode to the movie's size/fps with a stereo 48 kHz track (silent if the clip has none).
+
+    With `line` (a character's spoken line) that audio replaces the clip's own, and the last frame
+    is held if the line runs longer than the picture."""
     w, h = cfg.width, cfg.height
     vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={cfg.fps},format=yuv420p")
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
-    if probe(src)["has_audio"]:
+    info = probe(src)
+    length = info["video"]
+    if line is not None:
+        hold = (voice.seconds(line) or 0.0) + 0.3 - length
+        if hold > 0.01:
+            vf += f",tpad=stop_mode=clone:stop_duration={hold:.3f}"
+            length += hold
+        cmd += ["-i", str(line), "-map", "0:v:0", "-map", "1:a:0", "-af", "aresample=48000,apad"]
+    elif info["has_audio"]:
         cmd += ["-map", "0:v:0", "-map", "0:a:0", "-af", "aresample=48000,apad"]
     else:
         cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0"]
     tmp = dest.with_name(dest.stem + ".part.mp4")
+    # an explicit length, not -shortest: with padded audio, recent FFmpeg builds overshoot the picture
     cmd += ["-vf", vf, "-c:v", "libx264", "-crf", "18", "-preset", "medium",
-            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-shortest", str(tmp)]
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{length:.3f}", str(tmp)]
     _run(cmd)
     tmp.replace(dest)
 
@@ -88,14 +107,25 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
             old.unlink()
         stamp_file.write_text(stamp)
 
+    # which spoken line went into each conformed clip, so a changed or removed line is noticed
+    lines_file = cfg.normalized_dir / "lines.json"
+    try:
+        lines_used = json.loads(lines_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        lines_used = {}
+
     entries: list[tuple[str, float]] = []
     concat = cfg.work_dir / "concat.txt"
     with open(concat, "w", encoding="utf-8") as f:
         for i, (s, src) in enumerate(clips, start=1):
             dest = cfg.normalized_dir / f"{s['shot_id']}.mp4"
-            if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime:
-                print(f"[conform {i}/{len(clips)}] {src.name}")
-                normalize_clip(src, dest, cfg)
+            line = voice.voice_path(cfg, s)
+            stamp = f"{line.name}:{line.stat().st_mtime_ns}" if line else ""
+            if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime or lines_used.get(s["shot_id"], "") != stamp:
+                print(f"[conform {i}/{len(clips)}] {src.name}" + (f" + {voice.speaker_of(cfg, s)}'s line" if line else ""))
+                normalize_clip(src, dest, cfg, line)
+                lines_used[s["shot_id"]] = stamp
+                lines_file.write_text(json.dumps(lines_used), encoding="utf-8")
             entries.append((dest.name, probe(dest)["duration"]))
             escaped = dest.resolve().as_posix().replace("'", "'\\''")
             f.write(f"file '{escaped}'\n")

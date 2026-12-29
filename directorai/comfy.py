@@ -14,6 +14,7 @@ TEXT_KEYS = ("text", "prompt", "value", "string")
 FRAME_KEYS = ("length", "num_frames", "frames_number", "frame_count", "value")
 SEED_KEYS = ("seed", "noise_seed")
 VIDEO_EXTS = (".mp4", ".webm", ".mov", ".mkv", ".gif", ".webp")
+AUDIO_EXTS = (".flac", ".wav", ".mp3", ".ogg", ".opus", ".m4a")
 
 
 class ComfyError(RuntimeError):
@@ -71,6 +72,14 @@ def set_image(wf: dict, title: str, uploaded_name: str) -> None:
     inputs["image"] = uploaded_name
 
 
+def set_audio(wf: dict, title: str, uploaded_name: str) -> None:
+    nid = find_node(wf, title)
+    inputs = wf[nid]["inputs"]
+    if "audio" not in inputs:
+        raise ComfyError(f"Node {title!r} has no 'audio' input (expected a Load Audio node).")
+    inputs["audio"] = uploaded_name
+
+
 def set_frame_count(wf: dict, frames: int) -> bool:
     nid = find_node(wf, "FRAME_COUNT", required=False)
     if nid is None:
@@ -104,8 +113,8 @@ def snap_frames(seconds: float, fps: int, step: int) -> int:
     return n * step + 1
 
 
-def pick_output(outputs: dict, node_id: str | None, want_video: bool) -> dict:
-    """Choose the output file record from a /history entry's outputs."""
+def _saved_files(outputs: dict, node_id: str | None) -> list[dict]:
+    """File records saved by one node, or by any node when that one saved nothing."""
     def files(out: dict) -> list[dict]:
         found = []
         for val in out.values():
@@ -119,6 +128,21 @@ def pick_output(outputs: dict, node_id: str | None, want_video: bool) -> dict:
             candidates += files(out)
     if not candidates:
         raise ComfyError("The job finished but saved no files. Does the workflow end in a Save node?")
+    return candidates
+
+
+def pick_audio(outputs: dict, node_id: str | None) -> dict:
+    """Choose the audio file record from a /history entry's outputs."""
+    candidates = _saved_files(outputs, node_id)
+    preferred = [f for f in candidates if f["filename"].lower().endswith(AUDIO_EXTS)]
+    if not preferred:
+        raise ComfyError(f"The job saved no audio file (got {[f['filename'] for f in candidates]}).")
+    return preferred[0]
+
+
+def pick_output(outputs: dict, node_id: str | None, want_video: bool) -> dict:
+    """Choose the output file record from a /history entry's outputs."""
+    candidates = _saved_files(outputs, node_id)
     is_video = lambda f: f["filename"].lower().endswith(VIDEO_EXTS)
     preferred = [f for f in candidates if is_video(f) == want_video]
     if not preferred:
@@ -143,10 +167,14 @@ class ComfyClient:
         return r.json()
 
     def upload_image(self, path: Path, name: str | None = None) -> str:
+        return self.upload_file(path, name, "image/png")
+
+    def upload_file(self, path: Path, name: str | None = None, mime: str = "application/octet-stream") -> str:
+        """Put a file in ComfyUI's input folder (the same endpoint serves images and audio)."""
         with open(path, "rb") as f:
             r = requests.post(
                 f"{self.base}/upload/image",
-                files={"image": (name or path.name, f, "image/png")},
+                files={"image": (name or path.name, f, mime)},
                 data={"overwrite": "true"},
                 timeout=120,
             )

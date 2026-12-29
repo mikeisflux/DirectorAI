@@ -142,6 +142,35 @@ Three things keep characters accurate, in order of effect:
    characters, added to your ComfyUI graphs gives the strongest consistency.
    That lives in the graphs, not in DirectorAI.
 
+### Character voices
+
+To give every character one fixed voice:
+
+1. Add the optional `tts.json` workflow (a voice-cloning text-to-speech graph);
+   see [workflows/README.md](workflows/README.md).
+2. Give each character a voice clip, 10 to 30 seconds of clean speech with no
+   music: in the app under **Setup > Characters and voices**, or in
+   `config.toml`:
+
+   ```toml
+   [voices]
+   Mara = "voices/mara.wav"
+   Dex  = "voices/dex.wav"
+   ```
+
+`plan` records who speaks each line (`"speaker": "Mara"`, editable on the shot).
+With no speaker set, a shot showing exactly one character is spoken by them.
+`render` then reads every such line in that character's clip
+(`work/04_voice/`), makes the shot long enough for the line, and `assemble`
+lays the line over the clip. A line is only re-read when its text, its speaker
+or the voice clip changes.
+
+A speaker without a voice clip is handled as before: LTX invents a voice from
+the shot's voice description, which will not match from shot to shot.
+
+Mouths are animated by the video model from the prompt, not from the audio, so
+they are not lip-synced to the line.
+
 If the comic's art is not already in the look you want, add the optional
 `restyle.json` workflow to redraw each frame before animation; see
 [workflows/README.md](workflows/README.md).
@@ -187,6 +216,7 @@ For every shot without a clip:
 2. **Clip**:
    - `bridge_with_next: true` → Wan FLF2V from this shot's frame to the next shot's frame
    - `workflow_type: "ltx_dialogue"` with a `dialogue_line` → LTX, with the line and voice in the prompt
+     (not when the speaker has a voice clip; see [Character voices](#character-voices))
    - otherwise → Wan I2V
 
    Missing optional graphs fall back to Wan I2V.
@@ -200,7 +230,8 @@ directorai render --shots shot_0012 shot_0040 --redo
 
 ### assemble
 
-Conforms every clip to the configured size and frame rate, gives silent clips a
+Conforms every clip to the configured size and frame rate, lays each
+character's spoken line over its clip, gives silent clips a
 silent audio track so the concat never breaks, joins them into
 `output/rough_cut.mp4`, and writes `output/rough_cut.edl` (CMX3600; the clips it
 references are in `work/05_normalized/`) for fine cutting in DaVinci Resolve.
@@ -214,8 +245,9 @@ references are in `work/05_normalized/`) for fine cutting in DaVinci Resolve.
   dialogue. Bubbles are only removed if you add the optional `clean.json`
   workflow; without it they stay in the frames and the video models will
   animate them badly.
-- Character voices from LTX are not consistent from shot to shot. For a real
-  cut, expect to replace dialogue audio (TTS or recorded) in the editor.
+- Voices that LTX invents are not consistent from shot to shot. Give the
+  characters voice clips (see [Character voices](#character-voices)) to fix
+  that; the lines are then consistent but not lip-synced.
 - A feature-length runtime is hundreds to thousands of shots at minutes each.
   Render a few pages first.
 

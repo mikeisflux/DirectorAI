@@ -10,6 +10,7 @@ input_dir     = "input"      # comic pages / archives + script (.txt / .md)
 work_dir      = "work"
 output_dir    = "output"
 workflows_dir = "workflows"
+voices_dir    = "voices"     # where the app stores uploaded voice clips
 
 # Final movie format. Every clip is conformed to this before stitching.
 width  = 1280
@@ -58,10 +59,16 @@ comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 
 # Character sheet. The vision model tags which of these appear in each shot,
 # and the description is repeated in that shot's prompt so the video model
-# keeps them on-model. Describe only fixed visual traits. Must stay above [workflows].
+# keeps them on-model. Describe only fixed visual traits. Must stay above [voices] and [workflows].
 [characters]
 # Mara = "tall woman, short silver bob, amber eyes, scar through left eyebrow, red leather jacket"
 # Dex  = "stocky man, shaved head, thick black beard, round glasses, green work shirt"
+
+# One voice per character: a short clip of clean speech (10-30 s, no music).
+# Every line that character speaks is read in this voice. Needs workflows/tts.json.
+[voices]
+# Mara = "voices/mara.wav"
+# Dex  = "voices/dex.wav"
 
 [workflows]               # file names inside workflows_dir
 clean    = "clean.json"         # optional: removes speech bubbles / lettering
@@ -70,3 +77,4 @@ restyle  = "restyle.json"       # optional: redraws each frame in the animation 
 wan_i2v  = "wan_i2v.json"
 wan_flf  = "wan_flf2v.json"     # optional: first/last-frame bridging
 ltx      = "ltx_dialogue.json"  # optional: dialogue shots with audio
+tts      = "tts.json"           # optional: reads lines in each character's voice clip

@@ -12,6 +12,7 @@ DEFAULT_WORKFLOWS = {
     "wan_i2v": "wan_i2v.json",
     "wan_flf": "wan_flf2v.json",
     "ltx": "ltx_dialogue.json",
+    "tts": "tts.json",
 }
 
 
@@ -25,6 +26,7 @@ class Config:
     work_dir: Path = Path("work")
     output_dir: Path = Path("output")
     workflows_dir: Path = Path("workflows")
+    voices_dir: Path = Path("voices")
 
     width: int = 1280
     height: int = 720
@@ -66,6 +68,8 @@ class Config:
     )
     # name -> fixed visual description; repeated in the prompt of every shot the character is in
     characters: dict[str, str] = field(default_factory=dict)
+    # name -> voice clip (audio file); every line that character speaks is read in this voice
+    voices: dict[str, str] = field(default_factory=dict)
 
     wan_fps: int = 16
     wan_frame_step: int = 4
@@ -95,6 +99,10 @@ class Config:
     @property
     def clips_dir(self) -> Path:
         return self.work_dir / "04_clips"
+
+    @property
+    def voice_dir(self) -> Path:
+        return self.work_dir / "04_voice"
 
     @property
     def normalized_dir(self) -> Path:
@@ -137,6 +145,10 @@ def apply_dict(cfg: Config, data: dict, where: str = "config") -> Config:
             if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
                 raise ValueError(f"[characters] in {where}: each entry must be name = \"description\"")
             cfg.characters = dict(value)
+        elif key == "voices":
+            if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+                raise ValueError(f"[voices] in {where}: each entry must be name = \"path to an audio file\"")
+            cfg.voices = dict(value)
         elif key.endswith("_dir"):
             setattr(cfg, key, Path(value))
         else:
@@ -178,7 +190,7 @@ def _toml_value(value) -> str:
 
 def dumps_toml(cfg: Config) -> str:
     data = to_dict(cfg)
-    tables = {k: data.pop(k) for k in ("characters", "workflows")}
+    tables = {k: data.pop(k) for k in ("characters", "voices", "workflows")}
     lines = ["# DirectorAI settings. Saved by the app; see config.example.toml for what each key means.", ""]
     lines += [f"{key} = {_toml_value(value)}" for key, value in data.items()]
     for name, table in tables.items():

@@ -10,7 +10,7 @@ import requests
 
 from directorai.config import Config, dumps_toml, load_config, save_config
 from directorai.gui import make_server
-from test_pipeline import api_workflow, servers  # noqa: F401  (fixture)
+from test_pipeline import api_workflow, servers, tts_workflow  # noqa: F401  (fixture)
 from test_units import art, make_page
 
 
@@ -129,3 +129,27 @@ def test_gui_full_flow(gui, servers, tmp_path):
     assert requests.get(gui + "/api/state", headers={"Host": "evil.example"}).status_code == 403
     assert requests.post(gui + "/api/job", json={"command": "rm -rf"}).status_code == 400
     assert requests.post(gui + "/api/job", json={"command": "render", "options": {"shots": ["--redo; x"]}}).status_code == 400
+
+
+def test_gui_voices(gui, tmp_path):
+    # a voice clip is stored under voices/ and tied to the character in config.toml
+    assert requests.post(gui + "/api/voice?name=Mara%20O'Neil&file=take%203.WAV", data=b"RIFFfake").status_code == 200
+    cfg = load_config(tmp_path / "config.toml")
+    assert cfg.voices == {"Mara O'Neil": "voices/Mara_O_Neil.wav"} and (tmp_path / "voices/Mara_O_Neil.wav").read_bytes() == b"RIFFfake"
+    st = requests.get(gui + "/api/state").json()
+    assert requests.get(gui + st["voice_clips"]["Mara O'Neil"]["url"]).content == b"RIFFfake"
+    assert requests.post(gui + "/api/voice?name=Dex&file=notes.txt", data=b"x").status_code == 400
+    assert requests.post(gui + "/api/voice?name=&file=a.wav", data=b"x").status_code == 400
+    assert requests.post(gui + "/api/voice?name=..%2F..%2Fup&file=a.wav", data=b"x").status_code == 200
+    assert (tmp_path / "voices/______up.wav").exists() and not (tmp_path.parent / "up.wav").exists()
+
+    # the voice graph is one more slot, checked for its titles like the others
+    bad = tts_workflow()
+    bad["1"]["_meta"]["title"] = "Load Audio"
+    assert "VOICE_SAMPLE" in requests.post(gui + "/api/workflow?key=tts", data=json.dumps(bad)).json()["problems"][0]
+    assert requests.post(gui + "/api/workflow?key=tts", data=json.dumps(tts_workflow())).json()["problems"] == []
+    checks = {c["label"]: c for c in requests.get(gui + "/api/checks").json()}
+    assert checks["workflow tts"]["ok"] and checks["voice clip for Mara O'Neil"]["ok"]
+
+    assert requests.post(gui + "/api/voice/delete", json={"name": "Mara O'Neil"}).status_code == 200
+    assert "Mara O'Neil" not in load_config(tmp_path / "config.toml").voices and not (tmp_path / "voices/Mara_O_Neil.wav").exists()

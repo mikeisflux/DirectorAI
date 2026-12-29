@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 import cv2
 import numpy as np
 
-from . import comfy
+from . import comfy, voice
 from .checks import WORKFLOW_KEYS, required_workflows, run_checks
 from .config import Config, apply_dict, load_config, save_config, to_dict
 from .ingest import IMAGE_EXTS, SCRIPT_EXTS, _is_page, natural_key
@@ -35,6 +35,7 @@ WORKFLOW_INFO = {
     "restyle": ("Redraw in cartoon style", "Image-edit graph that repaints each frame in the movie's look."),
     "wan_flf": ("Bridge two panels", "Wan first/last-frame graph for motion that runs from one panel into the next."),
     "ltx": ("Spoken dialogue", "LTX image-to-video with audio, for shots where a character speaks."),
+    "tts": ("Character voices", "Voice-cloning text-to-speech. Reads each spoken line in the voice clip you gave that character."),
 }
 JOB_COMMANDS = {"plan", "render", "assemble", "run"}
 
@@ -104,6 +105,7 @@ class App:
             "defaults": to_dict(Config()),
             "files": files,
             "workflows": self.workflows(cfg),
+            "voice_clips": {name: self._file_info(cfg, Path(clip)) for name, clip in cfg.voices.items()},
             "has_shots": cfg.shot_list_path.exists(),
             "movie": self._file_info(cfg, movie),
             "edl": self._file_info(cfg, movie.with_suffix(".edl")),
@@ -152,6 +154,33 @@ class App:
     def delete_input(self, name: str) -> None:
         path = self.cfg().input_dir / Path(name).name
         if path.is_file():
+            path.unlink()
+
+    def save_voice(self, name: str, filename: str, body: bytes) -> None:
+        """Store an uploaded voice clip under voices/ and point the character at it."""
+        name, ext = unquote(name).strip(), Path(unquote(filename)).suffix.lower()
+        if not name:
+            raise ApiError("Give the character a name first.")
+        if ext not in voice.VOICE_EXTS:
+            raise ApiError("Use a WAV, MP3, FLAC, OGG or M4A file for the voice clip.")
+        if not body:
+            raise ApiError("That file is empty.")
+        cfg = self.cfg()
+        cfg.voices_dir.mkdir(parents=True, exist_ok=True)
+        dest = cfg.voices_dir / (re.sub(r"[^A-Za-z0-9_-]", "_", name) + ext)
+        tmp = dest.with_name(dest.name + ".uploading")
+        tmp.write_bytes(body)
+        tmp.replace(dest)
+        self.update_config({"voices": {**cfg.voices, name: dest.as_posix()}})
+
+    def delete_voice(self, name: str) -> None:
+        cfg = self.cfg()
+        clip = cfg.voices.get(name)
+        if clip is None:
+            return
+        self.update_config({"voices": {k: v for k, v in cfg.voices.items() if k != name}})
+        path = Path(clip).resolve()
+        if path.is_file() and path.is_relative_to(cfg.voices_dir.resolve()):
             path.unlink()
 
     def save_workflow(self, key: str, body: bytes) -> list[str]:
@@ -254,10 +283,12 @@ class App:
         shots = load_shots(cfg.shot_list_path)
         for s in shots:
             panel = Path(s.get("panel_path", ""))
+            line = voice.voice_path(cfg, s)
             media[s["shot_id"]] = {
                 "panel": self._file_info(cfg, panel),
                 "frame": self._file_info(cfg, frame_path(cfg, s)),
                 "clip": self._file_info(cfg, clip_path(cfg, s)),
+                "voice": self._file_info(cfg, line) if line else None,
             }
         return {"shots": shots, "media": media}
 
@@ -305,7 +336,7 @@ class App:
     def resolve_file(self, rel: str) -> Path:
         cfg = self.cfg()
         path = Path(unquote(rel)).resolve()
-        roots = [cfg.work_dir.resolve(), cfg.output_dir.resolve()]
+        roots = [cfg.work_dir.resolve(), cfg.output_dir.resolve(), cfg.voices_dir.resolve()]
         if not any(path.is_relative_to(r) for r in roots) or not path.is_file():
             raise ApiError("Not found.", 404)
         return path
@@ -408,6 +439,9 @@ def make_handler(app: App):
                     return self._json({"name": name})
                 if path == "/api/workflow":
                     return self._json({"problems": app.save_workflow(q.get("key", ""), self._body())})
+                if path == "/api/voice":
+                    app.save_voice(q.get("name", ""), q.get("file", ""), self._body(100 << 20))
+                    return self._json({})
                 data = json.loads(self._body() or b"{}")
                 if path == "/api/config":
                     return self._json(to_dict(app.update_config(data)))
@@ -416,6 +450,9 @@ def make_handler(app: App):
                     return self._json({})
                 if path == "/api/workflow/delete":
                     app.delete_workflow(str(data.get("key", "")))
+                    return self._json({})
+                if path == "/api/voice/delete":
+                    app.delete_voice(str(data.get("name", "")))
                     return self._json({})
                 if path == "/api/shots":
                     app.save_shots(data.get("shots"))

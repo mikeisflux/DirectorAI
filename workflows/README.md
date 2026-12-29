@@ -6,6 +6,10 @@ ComfyUI UI, mark a few nodes by title, and export them here.
 
 ## How to prepare one
 
+Newer templates pack the whole graph into one box (a subgraph), so the nodes
+named below are not visible. Double-click the box to open it and set the titles
+on the nodes inside; a title on the box itself is not exported.
+
 1. Open a working graph in ComfyUI (the built-in templates under
    **Workflow > Browse Templates > Video** are a good start for Wan 2.2 I2V,
    Wan 2.2 FLF2V and LTX image-to-video).
@@ -23,6 +27,7 @@ ComfyUI UI, mark a few nodes by title, and export them here.
 | `restyle.json` (optional) | `INPUT_IMAGE`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `tts.json` (optional) | `TTS_TEXT`, `VOICE_SAMPLE`, `OUTPUT_AUDIO` | |
 
 ## Removing speech bubbles: `clean.json`
 
@@ -37,6 +42,22 @@ its Load Image node `INPUT_PANEL`, its Save Image node `OUTPUT_IMAGE`, and the
 node holding the edit instruction `POSITIVE_PROMPT`. The instruction comes from
 `clean_prompt` in `config.toml`. Cleaned panels are kept in `work/02_clean/`;
 check a few before rendering video.
+
+## One voice per character: `tts.json`
+
+Use a text-to-speech graph that clones a voice from a short reference clip
+(look under **Workflow > Browse Templates > Audio**, or use a TTS custom node
+you already have). It must take the reference as a **Load Audio** node; a graph
+that only offers built-in named voices will not work.
+
+- `VOICE_SAMPLE`: the Load Audio node holding the reference voice. DirectorAI
+  puts the speaking character's clip here.
+- `TTS_TEXT`: the node the line to speak is typed into.
+- `OUTPUT_AUDIO`: the Save Audio node.
+
+Run it once by hand with one of your voice clips and listen to the result
+before rendering. Seeds in this graph are left as you saved them, so a
+character's delivery stays steadier from line to line.
 
 ## Changing the art style: `restyle.json`
 
@@ -64,6 +85,7 @@ this graph and to the video graphs is what makes the look truly consistent.
 - `OUTPUT_VIDEO`: the node that saves the video (Save Video, or Video Combine
   from VideoHelperSuite). Save as mp4.
 - `OUTPUT_IMAGE`: the Save Image node.
+- `VOICE_SAMPLE`: a **Load Audio** node. `OUTPUT_AUDIO`: the Save Audio node.
 - `FRAME_COUNT`: the node with the `length` / `num_frames` input (for Wan,
   the WanImageToVideo node). With it, each shot gets its own duration from the
   shot list; without it, every clip has the length saved in the graph.

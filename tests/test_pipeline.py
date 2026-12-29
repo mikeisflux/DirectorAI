@@ -32,6 +32,12 @@ def api_workflow(kind):
     return wf
 
 
+def tts_workflow():
+    return {"1": {"class_type": "LoadAudio", "inputs": {"audio": ""}, "_meta": {"title": "VOICE_SAMPLE"}},
+            "10": {"class_type": "TTS", "inputs": {"text": "", "seed": 7}, "_meta": {"title": "TTS_TEXT"}},
+            "20": {"class_type": "SaveAudio", "inputs": {}, "_meta": {"title": "OUTPUT_AUDIO"}}}
+
+
 @pytest.fixture
 def servers(tmp_path):
     media = tmp_path / "media"
@@ -41,6 +47,8 @@ def servers(tmp_path):
     subprocess.run(base + ["-pix_fmt", "yuv420p", str(media / "silent.mp4")], check=True)
     subprocess.run(base + ["-f", "lavfi", "-i", "sine=frequency=440:duration=1", "-pix_fmt", "yuv420p",
                            "-c:a", "aac", str(media / "talk.mp4")], check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=220:duration=2",
+                    str(media / "line.flac")], check=True)
     state = {"prompts": {}, "fail_once": {"shot_0002"}, "ollama_calls": []}
 
     class H(BaseHTTPRequestHandler):
@@ -62,13 +70,13 @@ def servers(tmp_path):
                 pid = self.path.rsplit("/", 1)[1]
                 wf = state["prompts"][pid]
                 out = wf["20"]
-                first = wf["1"]["inputs"]["image"]
+                first = wf["1"]["inputs"].get("image", "")
                 if out["_meta"]["title"] == "OUTPUT_VIDEO" and any(s in first for s in state["fail_once"]):
                     state["fail_once"].clear()
                     return self._json({pid: {"status": {"status_str": "error", "completed": False, "messages": [
                         ["execution_error", {"node_type": "KSampler", "exception_message": "CUDA out of memory"}]]},
                         "outputs": {}}})
-                name = {"SaveImage": "frame.png", "ltx": "talk.mp4"}.get(out["class_type"], "silent.mp4")
+                name = {"SaveImage": "frame.png", "ltx": "talk.mp4", "SaveAudio": "line.flac"}.get(out["class_type"], "silent.mp4")
                 return self._json({pid: {"status": {"status_str": "success", "completed": True},
                                          "outputs": {"20": {"images": [{"filename": name, "subfolder": "", "type": "output"}]}}}})
             if self.path.startswith("/view"):
@@ -211,3 +219,73 @@ def test_blur_reframe_without_vlm(tmp_path, servers, monkeypatch):
     assert styled["10"]["inputs"]["text"].startswith("Redraw this image")
     assert "2D cartoon animation" in video["10"]["inputs"]["text"]
     assert cv2.imread("work/03_frames/shot_0003.png").shape[:2] == (720, 1280)
+
+
+def duration(path):
+    return float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(path)],
+                                capture_output=True, text=True, check=True).stdout)
+
+
+def test_character_voices(tmp_path, servers, monkeypatch, capsys):
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    for name, wf in (("wan_i2v", api_workflow("wan")), ("ltx_dialogue", api_workflow("ltx")), ("tts", tts_workflow())):
+        (tmp_path / f"workflows/{name}.json").write_text(json.dumps(wf))
+    (tmp_path / "voices").mkdir()
+    shutil.copy(tmp_path / "media/line.flac", tmp_path / "voices/mara.flac")
+    (tmp_path / "config.toml").write_text(
+        f'comfy_server = "{addr}"\nreframe = "blur"\n[characters]\nMara = "silver bob"\nDex = "beard"\n'
+        '[voices]\nMara = "voices/mara.flac"\n')
+    assert main(["plan", "--no-vlm"]) == 0
+    path = tmp_path / "work/shot_list.json"
+    shots = json.loads(path.read_text())
+    # 1: Mara speaks (named). 2: Dex speaks but has no voice clip -> LTX as before. 3: nobody speaks.
+    shots[0].update(dialogue_line="You came back.", speaker="mara", workflow_type="ltx_dialogue", duration_s=1.0)
+    shots[1].update(dialogue_line="I did.", speaker="Dex", speaker_voice="gruff voice", workflow_type="ltx_dialogue")
+    path.write_text(json.dumps(shots))
+
+    assert main(["render"]) == 0
+    sent = list(state["prompts"].values())
+    tts = [w for w in sent if w["20"]["class_type"] == "SaveAudio"]
+    assert len(tts) == 1 and sent[0] is tts[0]                       # voices are made first
+    assert tts[0]["10"]["inputs"] == {"text": "You came back.", "seed": 7}   # seed kept for a steady delivery
+    assert tts[0]["1"]["inputs"]["audio"] == "directorai_voice_Mara.flac"
+    by_shot = {w["1"]["inputs"]["image"]: w for w in sent if "image" in w["1"]["inputs"]}
+    one, two = by_shot["directorai_shot_0001.png"], by_shot["directorai_shot_0002.png"]
+    assert one["20"]["class_type"] == "wan" and "says in a" not in one["10"]["inputs"]["text"]
+    assert one["12"]["inputs"]["length"] == 41                       # 2.0 s line + 0.4 s, not the shot's 1 s
+    assert two["20"]["class_type"] == "ltx" and 'gruff voice: "I did."' in two["10"]["inputs"]["text"]
+    assert (tmp_path / "work/04_voice/shot_0001.flac").exists()
+
+    # the line is laid over the clip, which is held on its last frame until the line is over
+    assert main(["assemble"]) == 0
+    assert "Mara's line" in capsys.readouterr().out
+    assert 2.2 < duration("work/05_normalized/shot_0001.mp4") < 2.5
+    assert 0.9 < duration("work/05_normalized/shot_0003.mp4") < 1.1
+
+    # nothing is redone until the line, the speaker or the voice clip changes
+    n = len(state["prompts"])
+    assert main(["render"]) == 0 and len(state["prompts"]) == n
+    shots[0]["dialogue_line"] = "You came back, then."
+    path.write_text(json.dumps(shots))
+    assert main(["render"]) == 0 and len(state["prompts"]) == n + 1
+    assert list(state["prompts"].values())[-1]["10"]["inputs"]["text"] == "You came back, then."
+    assert main(["assemble"]) == 0 and "[conform 1/3]" in capsys.readouterr().out
+
+    # with the line removed, the clip goes back to its own length and silence
+    shots[0]["dialogue_line"] = ""
+    path.write_text(json.dumps(shots))
+    assert main(["assemble"]) == 0
+    assert 0.9 < duration("work/05_normalized/shot_0001.mp4") < 1.1
+
+    # a missing voice clip fails that shot's voice only, and says so
+    shots[0]["dialogue_line"] = "Again."
+    path.write_text(json.dumps(shots))
+    (tmp_path / "voices/mara.flac").unlink()
+    assert main(["render"]) == 1
+    assert "voice clip for Mara is missing" in capsys.readouterr().out
