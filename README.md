@@ -78,7 +78,33 @@ Then:
    [workflows/README.md](workflows/README.md).
 4. Run `directorai check`.
 
-## Usage
+## The app
+
+```bash
+directorai gui
+```
+
+This opens DirectorAI in your browser (it runs only on your own computer, at
+`http://127.0.0.1:8600`). Run it from the folder you want the project in. It
+walks through four steps:
+
+1. **Setup**: live status of FFmpeg, ComfyUI and Ollama; drag in your comic
+   and script; drop each exported ComfyUI graph onto its slot and see at once
+   whether its node titles are right; set the look and the character sheet.
+2. **Pages**: thumbnails of every page. Set how many cover pages to drop, and
+   click **Skip** on ad pages or **Spread** to join a page with the next one.
+   Then **Find panels and write shots**.
+3. **Shots**: one card per panel with its picture, prompt, dialogue, type,
+   length and characters, all editable. Render everything, or render or redo a
+   single shot and watch the clip right there.
+4. **Movie**: build the rough cut and play it.
+
+Progress and the full log are in the bar at the bottom, with a Stop button.
+Everything the app does is saved to the same `config.toml` and
+`work/shot_list.json` the commands below use, so you can mix the two freely.
+Saving settings from the app rewrites `config.toml` without its comments.
+
+## Command line
 
 ```bash
 directorai check

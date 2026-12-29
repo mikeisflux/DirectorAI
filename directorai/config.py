@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tomllib
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -121,30 +122,74 @@ class Config:
             raise ValueError("width and height must be even numbers")
 
 
-def load_config(path: Path | None) -> Config:
-    """Load config.toml (if present) over the defaults."""
-    cfg = Config()
-    if path is None:
-        path = Path("config.toml")
-        if not path.exists():
-            return cfg
-    data = tomllib.loads(Path(path).read_text(encoding="utf-8"))
-    known = {f.name: f for f in fields(Config)}
+def apply_dict(cfg: Config, data: dict, where: str = "config") -> Config:
+    """Overlay a plain dict (parsed TOML or JSON from the GUI) onto cfg, then validate."""
+    known = {f.name for f in fields(Config)}
     for key, value in data.items():
         if key not in known:
-            raise ValueError(f"Unknown config key {key!r} in {path}")
+            raise ValueError(f"Unknown config key {key!r} in {where}")
         if key == "workflows":
             unknown = set(value) - set(DEFAULT_WORKFLOWS)
             if unknown:
-                raise ValueError(f"Unknown workflow key(s) {sorted(unknown)} in {path}")
+                raise ValueError(f"Unknown workflow key(s) {sorted(unknown)} in {where}")
             cfg.workflows.update(value)
         elif key == "characters":
-            if not all(isinstance(v, str) for v in value.values()):
-                raise ValueError(f"[characters] in {path}: each entry must be name = \"description\"")
+            if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
+                raise ValueError(f"[characters] in {where}: each entry must be name = \"description\"")
             cfg.characters = dict(value)
         elif key.endswith("_dir"):
             setattr(cfg, key, Path(value))
         else:
+            default = getattr(Config(), key)
+            if isinstance(default, bool) != isinstance(value, bool) or not isinstance(
+                    value, (int, float) if isinstance(default, float) else type(default)):
+                raise ValueError(f"{key} in {where}: expected {type(default).__name__}, got {value!r}")
             setattr(cfg, key, value)
     cfg.validate()
     return cfg
+
+
+def load_config(path: Path | None) -> Config:
+    """Load config.toml (if present) over the defaults."""
+    if path is None:
+        path = Path("config.toml")
+        if not path.exists():
+            return Config()
+    return apply_dict(Config(), tomllib.loads(Path(path).read_text(encoding="utf-8")), str(path))
+
+
+def to_dict(cfg: Config) -> dict:
+    out = {}
+    for f in fields(Config):
+        value = getattr(cfg, f.name)
+        out[f.name] = value.as_posix() if isinstance(value, Path) else value
+    return out
+
+
+def _toml_value(value) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, list):
+        return "[" + ", ".join(_toml_value(v) for v in value) + "]"
+    return json.dumps(str(value), ensure_ascii=False)  # a JSON string is a valid TOML basic string
+
+
+def dumps_toml(cfg: Config) -> str:
+    data = to_dict(cfg)
+    tables = {k: data.pop(k) for k in ("characters", "workflows")}
+    lines = ["# DirectorAI settings. Saved by the app; see config.example.toml for what each key means.", ""]
+    lines += [f"{key} = {_toml_value(value)}" for key, value in data.items()]
+    for name, table in tables.items():
+        lines += ["", f"[{name}]"] + [f"{json.dumps(k, ensure_ascii=False)} = {_toml_value(v)}" for k, v in table.items()]
+    return "\n".join(lines) + "\n"
+
+
+def save_config(cfg: Config, path: Path) -> None:
+    cfg.validate()
+    text = dumps_toml(cfg)
+    tomllib.loads(text)  # never write a file we could not read back
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)

@@ -1,56 +1,20 @@
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 from pathlib import Path
-
-import requests
 
 from .config import load_config
 
 
 def cmd_check(cfg) -> int:
-    from . import comfy
-    from .render import check_workflow
+    from .checks import run_checks
 
-    ok = True
-
-    def report(good: bool, label: str, detail: str = "", fatal: bool = True) -> None:
-        nonlocal ok
-        mark = "ok  " if good else ("FAIL" if fatal else "warn")
-        print(f"  [{mark}] {label}" + (f": {detail}" if detail else ""))
-        if not good and fatal:
-            ok = False
-
-    for tool in ("ffmpeg", "ffprobe"):
-        report(bool(shutil.which(tool)), tool, "" if shutil.which(tool) else "not on PATH")
-
-    try:
-        comfy.ComfyClient(cfg.comfy_server).ping()
-        report(True, f"ComfyUI at {cfg.comfy_server}")
-    except Exception as e:
-        report(False, f"ComfyUI at {cfg.comfy_server}", f"not reachable ({e.__class__.__name__})")
-
-    try:
-        tags = requests.get(f"{cfg.ollama_url.rstrip('/')}/api/tags", timeout=10).json()
-        names = {m["name"] for m in tags.get("models", [])}
-        wanted = cfg.ollama_model if ":" in cfg.ollama_model else cfg.ollama_model + ":latest"
-        report(wanted in names, f"Ollama model {cfg.ollama_model}",
-               "" if wanted in names else f"not pulled; run: ollama pull {cfg.ollama_model}")
-    except Exception as e:
-        report(False, f"Ollama at {cfg.ollama_url}", f"not reachable ({e.__class__.__name__})")
-
-    report(cfg.input_dir.is_dir(), f"input folder {cfg.input_dir}/", "" if cfg.input_dir.is_dir() else "missing")
-
-    required = ["wan_i2v"] + (["outpaint"] if cfg.reframe == "outpaint" else [])
-    for key in ("clean", "outpaint", "restyle", "wan_i2v", "wan_flf", "ltx"):
-        if key == "outpaint" and cfg.reframe != "outpaint":
-            continue
-        errs = check_workflow(cfg, key)
-        optional_missing = key not in required and not cfg.workflow_path(key).exists()
-        report(not errs, f"workflow {key}",
-               "; ".join(errs) + (" (optional)" if optional_missing else ""), fatal=not optional_missing)
+    results = run_checks(cfg)
+    for r in results:
+        mark = "ok  " if r["ok"] else ("FAIL" if r["fatal"] else "warn")
+        print(f"  [{mark}] {r['label']}" + (f": {r['detail']}" if r["detail"] else ""))
+    ok = all(r["ok"] or not r["fatal"] for r in results)
     print("All good." if ok else "Fix the FAIL items above.")
     return 0 if ok else 1
 
@@ -83,8 +47,16 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("run", help="plan (if no shot list yet), render, assemble")
     p.add_argument("--name", default="rough_cut")
 
+    p = sub.add_parser("gui", help="open the app in your browser")
+    p.add_argument("--port", type=int, default=8600)
+    p.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "gui":
+            from .gui import serve
+
+            return serve(args.config, args.port, open_browser=not args.no_browser)
         cfg = load_config(args.config)
         if args.command == "check":
             return cmd_check(cfg)

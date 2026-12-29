@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DirectorAI</title>
+<style>
+:root{--bg:#14161a;--panel:#1c1f25;--panel2:#242830;--line:#323743;--text:#e7e9ee;--dim:#9aa1b0;
+--accent:#f2a93b;--accent-ink:#201503;--ok:#57c38a;--bad:#ef6b6b;--warn:#e0b34f;--radius:10px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+display:grid;grid-template-columns:210px 1fr;grid-template-rows:1fr auto;height:100vh}
+nav{grid-row:1/3;background:var(--panel);border-right:1px solid var(--line);padding:18px 12px;display:flex;flex-direction:column;gap:4px}
+nav h1{font-size:17px;margin:0 8px 16px;letter-spacing:.2px}
+nav h1 span{color:var(--accent)}
+nav button{all:unset;cursor:pointer;display:flex;gap:10px;align-items:center;padding:10px;border-radius:8px;color:var(--dim)}
+nav button:hover{background:var(--panel2);color:var(--text)}
+nav button.on{background:var(--panel2);color:var(--text)}
+nav button b{display:grid;place-items:center;width:24px;height:24px;border-radius:50%;background:var(--line);font-size:12px;color:var(--text)}
+nav button.on b{background:var(--accent);color:var(--accent-ink)}
+nav small{margin-top:auto;color:var(--dim);padding:8px;word-break:break-all;font-size:11px}
+main{overflow:auto;padding:26px 32px 40px}
+main>h2{margin:0 0 4px;font-size:22px}
+main>p.lead{margin:0 0 22px;color:var(--dim);max-width:70ch}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:18px 20px;margin-bottom:18px}
+.card>h3{margin:0 0 4px;font-size:15px}
+.card>p.sub{margin:0 0 14px;color:var(--dim);max-width:75ch}
+label{display:block;color:var(--dim);font-size:12px;margin-bottom:4px}
+input[type=text],input[type=number],select,textarea{width:100%;background:var(--bg);color:var(--text);border:1px solid var(--line);
+border-radius:7px;padding:8px 10px;font:inherit}
+textarea{resize:vertical;min-height:62px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--accent);outline-offset:-1px}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.btn{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px 14px;font:inherit;cursor:pointer}
+.btn:hover{border-color:var(--dim)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
+.btn.small{padding:4px 9px;font-size:12px}
+.btn.danger:hover{border-color:var(--bad);color:var(--bad)}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.chip{display:inline-block;padding:2px 8px;border-radius:99px;font-size:11px;background:var(--panel2);border:1px solid var(--line);color:var(--dim)}
+.chip.ok{color:var(--ok);border-color:#2f6b4c}.chip.bad{color:var(--bad);border-color:#7a3a3a}.chip.warn{color:var(--warn);border-color:#6d5a2a}
+.checks{list-style:none;margin:0 0 14px;padding:0;display:grid;gap:6px}
+.checks li{display:flex;gap:10px;align-items:baseline}
+.checks .dot{width:9px;height:9px;border-radius:50%;flex:none;transform:translateY(1px)}
+.checks .detail{color:var(--dim)}
+.drop{border:2px dashed var(--line);border-radius:var(--radius);padding:22px;text-align:center;color:var(--dim);cursor:pointer}
+.drop.over{border-color:var(--accent);color:var(--text)}
+.files{list-style:none;padding:0;margin:12px 0 0;display:grid;gap:6px}
+.files li{display:flex;gap:10px;align-items:center;background:var(--bg);border-radius:7px;padding:7px 10px}
+.files li span.name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slots{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(300px,1fr))}
+.slot{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px 14px}
+.slot h4{margin:0 0 2px;font-size:14px;display:flex;gap:8px;align-items:center;justify-content:space-between}
+.slot p{margin:0 0 8px;color:var(--dim);font-size:12.5px}
+.slot code{font-size:11.5px;background:var(--panel2);padding:1px 5px;border-radius:4px;margin-right:3px;display:inline-block;margin-bottom:3px}
+.slot .problem{color:var(--bad);font-size:12.5px;margin:6px 0}
+.pages{display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(132px,1fr))}
+.page{background:var(--bg);border:2px solid var(--line);border-radius:8px;padding:6px;text-align:center;position:relative}
+.page img{width:100%;height:170px;object-fit:contain;border-radius:4px;display:block;background:#0c0d10}
+.page .num{font-size:12px;color:var(--dim);margin:5px 0}
+.page .tag{position:absolute;top:10px;left:10px;font-size:11px;font-weight:600;padding:2px 7px;border-radius:5px;background:#000a}
+.page.cover,.page.skip{opacity:.42}
+.page.skip{border-color:var(--bad)}.page.skip .tag{color:var(--bad)}
+.page.spread{border-color:var(--accent)}.page.spread .tag{color:var(--accent)}
+.page.spread.left{border-right-style:dashed;margin-right:-8px}.page.spread.right{border-left-style:dashed;margin-left:-8px}
+.shot{display:grid;grid-template-columns:320px 1fr;gap:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px;margin-bottom:14px}
+.shot.review{border-color:#6d5a2a}
+.shot .media{align-self:start;background:#0c0d10;border-radius:7px;overflow:hidden;display:flex;flex-direction:column}
+.shot .media .view{height:190px;display:grid;place-items:center}
+.shot .media img,.shot .media video{max-width:100%;max-height:190px;display:block}
+.shot .tabs{display:flex;border-top:1px solid var(--line)}
+.shot .tabs button{all:unset;flex:1;text-align:center;padding:5px;font-size:12px;color:var(--dim);cursor:pointer}
+.shot .tabs button.on{color:var(--accent)}.shot .tabs button:disabled{opacity:.35;cursor:default}
+.shot .head{display:flex;gap:8px;align-items:center;margin-bottom:10px;flex-wrap:wrap}
+.shot .head strong{font-size:14px}.shot .head .src{color:var(--dim);font-size:12px;margin-right:auto}
+.shot .fields{display:grid;gap:10px;grid-template-columns:1fr 1fr 90px}
+.shot .fields .wide{grid-column:1/-1}
+.check{display:inline-flex;gap:6px;align-items:center;color:var(--text);font-size:13px;margin:0;cursor:pointer}
+.toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:16px}
+.toolbar .spacer{flex:1}
+video.movie{width:100%;max-width:960px;border-radius:var(--radius);background:#000;display:block}
+footer{grid-column:2;background:var(--panel);border-top:1px solid var(--line)}
+footer .bar{display:flex;gap:12px;align-items:center;padding:9px 20px}
+footer .bar .status{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dim)}
+footer .spin{width:12px;height:12px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:spin 1s linear infinite;flex:none}
+@keyframes spin{to{transform:rotate(360deg)}}
+footer pre{margin:0;padding:10px 20px;max-height:34vh;overflow:auto;background:#0c0d10;font:12px/1.5 ui-monospace,Consolas,monospace;color:#c9cedb;white-space:pre-wrap;display:none}
+footer.open pre{display:block}
+#toast{position:fixed;right:20px;top:20px;background:#3a1f1f;border:1px solid var(--bad);color:#ffd9d9;padding:10px 14px;border-radius:8px;max-width:420px;display:none;z-index:9}
+.empty{color:var(--dim);padding:30px;text-align:center;border:1px dashed var(--line);border-radius:var(--radius)}
+.note{color:var(--dim);font-size:12.5px}
+@media (max-width:900px){body{grid-template-columns:1fr}nav{grid-row:auto;flex-direction:row;padding:8px;overflow:auto}nav h1,nav small{display:none}
+footer{grid-column:1}.shot{grid-template-columns:1fr}main{padding:18px}}
+</style>
+</head>
+<body>
+<nav>
+  <h1>Director<span>AI</span></h1>
+  <button data-view="setup"><b>1</b>Setup</button>
+  <button data-view="pages"><b>2</b>Pages</button>
+  <button data-view="shots"><b>3</b>Shots</button>
+  <button data-view="movie"><b>4</b>Movie</button>
+  <small id="projdir"></small>
+</nav>
+<main id="main"></main>
+<footer id="footer">
+  <div class="bar">
+    <div class="spin" id="spin" hidden></div>
+    <div class="status" id="status">Idle</div>
+    <button class="btn small danger" id="stop" hidden>Stop</button>
+    <button class="btn small" id="logtoggle">Show log</button>
+  </div>
+  <pre id="log"></pre>
+</footer>
+<div id="toast"></div>
+<script>
+"use strict";
+let S = null;            // /api/state
+let view = location.hash.slice(1) || "setup";
+let logNext = 0, wasRunning = false;
+const JOB_NAMES = {plan: "Finding panels and writing shots", render: "Rendering", assemble: "Building the movie", run: "Running everything"};
+
+function h(tag, attrs, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === false || v == null || (k === "type" && tag === "textarea")) continue;
+    if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className = v;
+    else if (k in el && k !== "list") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : v);
+  }
+  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
+  return el;
+}
+function toast(msg) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.style.display = "none", 7000);
+}
+async function api(path, opts) {
+  const r = await fetch(path, opts);
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) { toast(data.error || "Request failed"); throw new Error(data.error || r.status); }
+  return data;
+}
+const post = (path, body) => api(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body || {})});
+async function refreshState() { S = await api("/api/state"); document.getElementById("projdir").textContent = S.project_dir; return S; }
+async function saveConfig(changes) { S.config = await post("/api/config", changes); }
+async function startJob(command, options) {
+  await post("/api/job", {command, options});
+  document.getElementById("log").textContent = ""; logNext = 0;
+  document.getElementById("footer").classList.add("open");
+  document.getElementById("logtoggle").textContent = "Hide log";
+  pollJob();
+}
+function field(label, key, type) {
+  const input = h(type === "area" ? "textarea" : "input", {type: type === "number" ? "number" : "text", value: S.config[key],
+    onchange: e => saveConfig({[key]: type === "number" ? Number(e.target.value) : e.target.value}).catch(() => e.target.value = S.config[key])});
+  return h("div", {}, h("label", {}, label), input);
+}
+function expandPages(list) {
+  const out = new Set();
+  for (const item of list || []) {
+    const m = String(item).match(/^\s*(\d+)\s*(?:-\s*(\d+))?\s*$/);
+    if (m) for (let n = +m[1]; n <= +(m[2] || m[1]); n++) out.add(n);
+  }
+  return out;
+}
+const fmtSize = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+
+// ------------------------------------------------------------------ setup
+async function renderSetup(main) {
+  main.append(h("h2", {}, "Setup"), h("p", {class: "lead"}, "Connect the tools, add your comic and script, and drop in your ComfyUI graphs. Everything here is saved as you change it."));
+
+  const checks = h("ul", {class: "checks"}, h("li", {class: "note"}, "Checking…"));
+  const loadChecks = async () => {
+    const res = await api("/api/checks");
+    checks.replaceChildren(...res.map(c => h("li", {},
+      h("span", {class: "dot", style: `background:var(--${c.ok ? "ok" : c.fatal ? "bad" : "warn"})`}),
+      h("span", {}, c.label), h("span", {class: "detail"}, c.ok ? "" : c.detail))));
+  };
+  const conn = h("div", {class: "grid"}, field("ComfyUI address", "comfy_server"), field("Ollama address", "ollama_url"), field("Vision model (Ollama)", "ollama_model"));
+  conn.addEventListener("change", () => setTimeout(loadChecks, 300));
+  main.append(h("div", {class: "card"}, h("h3", {}, "Connections"),
+    h("p", {class: "sub"}, "ComfyUI and Ollama must be running on this computer. Red items block the pipeline; yellow ones are optional."),
+    checks, conn, h("div", {class: "row", style: "margin-top:12px"}, h("button", {class: "btn small", onclick: loadChecks}, "Check again"))));
+  loadChecks();
+
+  // files
+  const list = h("ul", {class: "files"});
+  const drawFiles = () => list.replaceChildren(...S.files.map(f => h("li", {},
+    h("span", {class: "chip"}, f.kind), h("span", {class: "name"}, f.name), h("span", {class: "note"}, f.size ? fmtSize(f.size) : ""),
+    h("button", {class: "btn small danger", onclick: async () => { await post("/api/input/delete", {name: f.name}); await refreshState(); drawFiles(); }}, "Remove"))));
+  const upload = async files => {
+    for (const f of files) {
+      drop.textContent = `Uploading ${f.name}…`;
+      try { await api("/api/upload?name=" + encodeURIComponent(f.name), {method: "POST", body: f}); } catch (e) {}
+    }
+    drop.textContent = DROP_TEXT; await refreshState(); drawFiles(); loadChecks();
+  };
+  const DROP_TEXT = "Drop your comic (PDF, CBZ, CBR or page images) and script (TXT or MD) here, or click to choose";
+  const picker = h("input", {type: "file", multiple: true, hidden: true, onchange: e => upload(e.target.files)});
+  const drop = h("div", {class: "drop", onclick: () => picker.click(),
+    ondragover: e => { e.preventDefault(); drop.classList.add("over"); }, ondragleave: () => drop.classList.remove("over"),
+    ondrop: e => { e.preventDefault(); drop.classList.remove("over"); upload(e.dataTransfer.files); }}, DROP_TEXT);
+  drawFiles();
+  main.append(h("div", {class: "card"}, h("h3", {}, "Comic and script"),
+    h("p", {class: "sub"}, "Pages with word bubbles are fine. A script with “PAGE 1”, “PAGE 2” headings gets matched page by page."), drop, picker, list));
+
+  // graphs
+  const slots = h("div", {class: "slots"});
+  const drawSlots = () => slots.replaceChildren(...S.workflows.map(w => {
+    const status = w.exists ? (w.problems.length ? ["bad", "needs fixing"] : ["ok", "ready"]) : (w.required ? ["bad", "required"] : ["", "optional"]);
+    const pick = h("input", {type: "file", accept: ".json", hidden: true, onchange: async e => {
+      const f = e.target.files[0]; if (!f) return;
+      try { await api("/api/workflow?key=" + w.key, {method: "POST", body: f}); } catch (err) {}
+      await refreshState(); drawSlots(); loadChecks();
+    }});
+    return h("div", {class: "slot"},
+      h("h4", {}, w.title, h("span", {class: "chip " + status[0]}, status[1])),
+      h("p", {}, w.about),
+      h("p", {}, "Node titles: ", w.titles_required.map(t => h("code", {}, t)), w.titles_optional.length ? " optional: " : "", w.titles_optional.map(t => h("code", {style: "opacity:.65"}, t))),
+      w.problems.map(p => h("div", {class: "problem"}, p)),
+      h("div", {class: "row"}, pick,
+        h("button", {class: "btn small", onclick: () => pick.click()}, w.exists ? "Replace file" : "Choose exported file"),
+        w.exists && h("button", {class: "btn small danger", onclick: async () => { await post("/api/workflow/delete", {key: w.key}); await refreshState(); drawSlots(); loadChecks(); }}, "Remove")));
+  }));
+  drawSlots();
+  main.append(h("div", {class: "card"}, h("h3", {}, "ComfyUI graphs"),
+    h("p", {class: "sub"}, "In ComfyUI: open a graph that works, right-click the listed nodes and set their Title exactly as shown, then Workflow > Export (API) and choose that file here."), slots));
+
+  // look
+  const reframe = h("select", {onchange: async e => { await saveConfig({reframe: e.target.value}); await refreshState(); drawSlots(); loadChecks(); }},
+    h("option", {value: "outpaint", selected: S.config.reframe === "outpaint"}, "Outpaint (ComfyUI extends the art)"),
+    h("option", {value: "blur", selected: S.config.reframe === "blur"}, "Blurred fill (no graph needed)"));
+  const order = h("select", {onchange: e => saveConfig({reading_order: e.target.value})},
+    h("option", {value: "ltr", selected: S.config.reading_order === "ltr"}, "Left to right"),
+    h("option", {value: "rtl", selected: S.config.reading_order === "rtl"}, "Right to left (manga)"));
+  main.append(h("div", {class: "card"}, h("h3", {}, "Look"),
+    h("p", {class: "sub"}, "The style is added to every shot. The avoid list keeps out things you do not want, such as 3D rendering."),
+    h("div", {class: "grid"}, field("Style", "style_prompt", "area"), field("Avoid", "negative_prompt", "area")),
+    h("div", {class: "grid", style: "margin-top:14px"},
+      h("div", {}, h("label", {}, "Widescreen framing"), reframe), h("div", {}, h("label", {}, "Reading order"), order),
+      field("Width", "width", "number"), field("Height", "height", "number"), field("Frames per second", "fps", "number"), field("Seconds per shot (default)", "default_duration", "number"))));
+
+  // characters
+  const rows = h("div", {style: "display:grid;gap:8px"});
+  const saveChars = () => {
+    const chars = {};
+    for (const r of rows.children) { const [n, d] = r.querySelectorAll("input"); if (n.value.trim()) chars[n.value.trim()] = d.value.trim(); }
+    saveConfig({characters: chars});
+  };
+  const addRow = (name, desc) => rows.append(h("div", {class: "row", style: "flex-wrap:nowrap"},
+    h("input", {type: "text", value: name, placeholder: "Name", style: "width:180px;flex:none", onchange: saveChars}),
+    h("input", {type: "text", value: desc, placeholder: "Fixed visual traits: hair, eyes, build, outfit, colours", onchange: saveChars}),
+    h("button", {class: "btn small danger", onclick: e => { e.target.parentElement.remove(); saveChars(); }}, "Remove")));
+  Object.entries(S.config.characters).forEach(([n, d]) => addRow(n, d));
+  main.append(h("div", {class: "card"}, h("h3", {}, "Characters"),
+    h("p", {class: "sub"}, "Describe each character once. The description is repeated in every shot they appear in, which keeps them on-model."),
+    rows, h("div", {class: "row", style: "margin-top:10px"}, h("button", {class: "btn small", onclick: () => addRow("", "")}, "Add character"))));
+}
+
+// ------------------------------------------------------------------ pages
+async function renderPages(main) {
+  main.append(h("h2", {}, "Pages"), h("p", {class: "lead"}, "Choose which pages are story. Covers and ad pages are left out; a double-page spread is joined into one image so panels that cross both pages stay whole."));
+  const books = await api("/api/book");
+  const body = h("div", {});
+  const draw = () => {
+    const skip = expandPages(S.config.skip_pages), spreads = new Set((S.config.spread_pages || []).map(x => parseInt(x)));
+    const front = S.config.skip_front_pages, back = S.config.skip_back_pages;
+    const toggle = async (key, set, n) => { set.has(n) ? set.delete(n) : set.add(n); await saveConfig({[key]: [...set].sort((a, b) => a - b)}); draw(); };
+    body.replaceChildren(...books.map(book => {
+      const total = book.pages.length, trim = total > front + back;
+      let used = 0;
+      const tiles = book.pages.map(p => {
+        const cover = trim && (p.n <= front || p.n > total - back);
+        const skipped = !cover && skip.has(p.n);
+        const left = !cover && !skipped && spreads.has(p.n) && p.n < total && !skip.has(p.n + 1);
+        const right = !cover && !skipped && spreads.has(p.n - 1) && !skip.has(p.n - 1) && !(trim && p.n - 1 <= front);
+        if (!cover && !skipped) used++;
+        const tag = cover ? "Cover" : skipped ? "Skipped" : left ? "Spread ▸" : right ? "◂ Spread" : p.wide ? "Wide spread" : "";
+        return h("div", {class: "page" + (cover ? " cover" : skipped ? " skip" : left ? " spread left" : right ? " spread right" : p.wide ? " spread" : "")},
+          h("img", {src: p.thumb, loading: "lazy", alt: "Page " + p.n}), tag && h("span", {class: "tag"}, tag),
+          h("div", {class: "num"}, "Page " + p.n),
+          !cover && h("div", {class: "row", style: "justify-content:center;gap:4px"},
+            h("button", {class: "btn small", onclick: () => toggle("skip_pages", skip, p.n)}, skipped ? "Keep" : "Skip"),
+            !skipped && !right && !p.wide && p.n < total && h("button", {class: "btn small", title: "Join this page with the next one", onclick: () => toggle("spread_pages", spreads, p.n)}, left ? "Unjoin" : "Spread")));
+      });
+      return h("div", {class: "card"}, h("h3", {}, book.name),
+        h("p", {class: "sub"}, book.error || `${total} pages in the file, ${used} will be used.`), h("div", {class: "pages"}, tiles));
+    }));
+    if (!books.length) body.append(h("div", {class: "empty"}, S.files.some(f => f.kind === "image" || f.kind === "folder")
+      ? "You added loose page images: all of them are used, in name order. Skipping and spreads by number apply to PDF, CBZ and CBR files."
+      : "Add a comic on the Setup step first."));
+  };
+  const num = (label, key) => h("div", {style: "width:170px"}, h("label", {}, label),
+    h("input", {type: "number", min: 0, value: S.config[key], onchange: async e => { await saveConfig({[key]: Math.max(0, parseInt(e.target.value) || 0)}); draw(); }}));
+  const noVlm = h("input", {type: "checkbox"}), force = h("input", {type: "checkbox"});
+  main.append(h("div", {class: "card"},
+    h("div", {class: "row", style: "align-items:flex-end;gap:18px"}, num("Cover pages at the front", "skip_front_pages"), num("Cover pages at the back", "skip_back_pages"),
+      h("label", {class: "check", style: "margin-bottom:9px"}, h("input", {type: "checkbox", checked: S.config.detect_spreads, onchange: e => saveConfig({detect_spreads: e.target.checked})}),
+        "Also join spreads automatically when the art runs across the fold"))),
+    body,
+    h("div", {class: "card"}, h("h3", {}, "Next: find the panels and write the shots"),
+      h("p", {class: "sub"}, "Cuts every page into panels and has the vision model describe each one as a shot. " + (S.has_shots ? "Shots you already edited are kept." : "No GPU time is spent yet.")),
+      h("div", {class: "row"}, h("button", {class: "btn primary", onclick: () => startJob("plan", {no_vlm: noVlm.checked, force: force.checked})}, "Find panels and write shots"),
+        h("label", {class: "check"}, noVlm, "Skip the vision model (I will write prompts myself)"),
+        S.has_shots && h("label", {class: "check"}, force, "Start over and discard my edits"))));
+  draw();
+}
+
+// ------------------------------------------------------------------ shots
+const PER_PAGE = 30;
+let shotPage = 0, onlyReview = false;
+async function renderShots(main) {
+  main.append(h("h2", {}, "Shots"), h("p", {class: "lead"}, "One shot per panel. Fix anything the vision model got wrong before rendering: this is far cheaper than re-rendering video."));
+  const data = await api("/api/shots");
+  const shots = data.shots, media = data.media;
+  if (!shots.length) { main.append(h("div", {class: "empty"}, "No shots yet. Go to Pages and click “Find panels and write shots”.")); return; }
+  const saved = h("span", {class: "note"}, "");
+  let timer;
+  const save = () => { saved.textContent = "Saving…"; clearTimeout(timer);
+    timer = setTimeout(() => post("/api/shots", {shots}).then(() => saved.textContent = "Saved", () => saved.textContent = "Not saved"), 500); };
+  const names = Object.keys(S.config.characters);
+  const listEl = h("div", {});
+  const draw = () => {
+    const filtered = shots.filter(s => !onlyReview || s.needs_review);
+    const pages = Math.max(1, Math.ceil(filtered.length / PER_PAGE));
+    shotPage = Math.min(shotPage, pages - 1);
+    const done = shots.filter(s => media[s.shot_id] && media[s.shot_id].clip).length, review = shots.filter(s => s.needs_review).length;
+    const secs = shots.reduce((a, s) => a + (+s.duration_s || 0), 0);
+    toolbar.replaceChildren(
+      h("button", {class: "btn primary", onclick: () => startJob("render", {})}, done ? `Render the remaining ${shots.length - done}` : `Render all ${shots.length} shots`),
+      h("span", {class: "chip"}, `${done}/${shots.length} rendered`), h("span", {class: "chip"}, `about ${Math.floor(secs / 60)}m ${Math.round(secs % 60)}s`),
+      review ? h("label", {class: "check"}, h("input", {type: "checkbox", checked: onlyReview, onchange: e => { onlyReview = e.target.checked; shotPage = 0; draw(); }}), `Only the ${review} needing review`) : null,
+      saved, h("span", {class: "spacer"}),
+      h("button", {class: "btn small", disabled: shotPage === 0, onclick: () => { shotPage--; draw(); main.scrollTop = 0; }}, "‹ Prev"),
+      h("span", {class: "note"}, `Page ${shotPage + 1} of ${pages}`),
+      h("button", {class: "btn small", disabled: shotPage >= pages - 1, onclick: () => { shotPage++; draw(); main.scrollTop = 0; }}, "Next ›"));
+    listEl.replaceChildren(...filtered.slice(shotPage * PER_PAGE, (shotPage + 1) * PER_PAGE).map(card));
+  };
+  const card = s => {
+    const m = media[s.shot_id] || {};
+    const viewEl = h("div", {class: "view"});
+    const tabs = h("div", {class: "tabs"});
+    const show = kind => {
+      const f = m[kind];
+      viewEl.replaceChildren(f ? (kind === "clip" ? h("video", {src: `${f.url}?v=${f.v}`, controls: true, loop: true, preload: "metadata"})
+        : h("img", {src: `${f.url}?v=${f.v}`, loading: "lazy", alt: kind})) : h("span", {class: "note"}, "Not made yet"));
+      [...tabs.children].forEach(b => b.classList.toggle("on", b.dataset.k === kind));
+    };
+    for (const [k, label] of [["panel", "Panel"], ["frame", "16:9 frame"], ["clip", "Clip"]])
+      tabs.append(h("button", {"data-k": k, disabled: !m[k], onclick: () => show(k)}, label));
+    show(m.clip ? "clip" : m.frame ? "frame" : "panel");
+    const set = (key, value, el) => { s[key] = value; if (key === "motion_prompt" && s.needs_review) { delete s.needs_review; delete s.review_reason; el.closest(".shot").classList.remove("review"); } save(); };
+    const text = (label, key, cls, area) => h("div", {class: cls || ""}, h("label", {}, label),
+      h(area ? "textarea" : "input", {type: "text", value: s[key] || "", onchange: e => set(key, e.target.value, e.target)}));
+    const chars = new Set(s.characters || []);
+    return h("div", {class: "shot" + (s.needs_review ? " review" : "")},
+      h("div", {class: "media"}, viewEl, tabs),
+      h("div", {},
+        h("div", {class: "head"}, h("strong", {}, s.shot_id.replace("shot_", "Shot ")), h("span", {class: "src"}, `${s.source || ""}, panel ${s.panel} of ${s.panels_on_page}`),
+          s.needs_review && h("span", {class: "chip warn", title: s.review_reason || ""}, "needs review"),
+          h("span", {class: "chip " + (m.clip ? "ok" : "")}, m.clip ? "rendered" : "not rendered"),
+          h("button", {class: "btn small", onclick: () => startJob("render", {shots: [s.shot_id], redo: !!m.clip})}, m.clip ? "Redo" : "Render this"),
+          h("button", {class: "btn small danger", title: "Remove this shot from the movie", onclick: () => { if (confirm(`Remove ${s.shot_id} from the movie?`)) { shots.splice(shots.indexOf(s), 1); save(); draw(); } }}, "Remove")),
+        h("div", {class: "fields"},
+          text("What happens (motion, camera, expressions)", "motion_prompt", "wide", true),
+          h("div", {}, h("label", {}, "Type"), h("select", {onchange: e => set("workflow_type", e.target.value)},
+            h("option", {value: "wan_i2v", selected: s.workflow_type !== "ltx_dialogue"}, "Action (Wan)"),
+            h("option", {value: "ltx_dialogue", selected: s.workflow_type === "ltx_dialogue"}, "Spoken dialogue (LTX)"))),
+          text("Voice", "speaker_voice"),
+          h("div", {}, h("label", {}, "Seconds"), h("input", {type: "number", min: 2, max: 10, step: 0.5, value: s.duration_s, onchange: e => set("duration_s", Number(e.target.value))})),
+          text("Spoken line", "dialogue_line", "wide"),
+          h("div", {class: "wide row"},
+            names.map(n => h("label", {class: "check"}, h("input", {type: "checkbox", checked: [...chars].some(c => c.toLowerCase() === n.toLowerCase()),
+              onchange: e => { const cur = (s.characters || []).filter(c => c.toLowerCase() !== n.toLowerCase()); if (e.target.checked) cur.push(n); set("characters", cur); }}), n)),
+            h("label", {class: "check", style: "margin-left:auto", title: "Animate from this panel into the next one as a single motion"},
+              h("input", {type: "checkbox", checked: !!s.bridge_with_next, onchange: e => set("bridge_with_next", e.target.checked)}), "Flows into the next panel")))));
+  };
+  const toolbar = h("div", {class: "toolbar"});
+  main.append(toolbar, listEl);
+  draw();
+}
+
+// ------------------------------------------------------------------ movie
+async function renderMovie(main) {
+  main.append(h("h2", {}, "Movie"), h("p", {class: "lead"}, "Stitches every rendered clip, in shot order, into one file, and writes an edit list you can open in DaVinci Resolve for fine cutting."));
+  main.append(h("div", {class: "toolbar"},
+    h("button", {class: "btn primary", onclick: () => startJob("assemble", {})}, S.movie ? "Rebuild the movie" : "Build the movie"),
+    h("button", {class: "btn", title: "Plan (if needed), render everything that is missing, then build the movie", onclick: () => startJob("run", {})}, "Do everything in one go")));
+  if (S.movie) main.append(h("video", {class: "movie", controls: true, src: `${S.movie.url}?v=${S.movie.v}`}),
+    h("p", {class: "note"}, "Saved as output/" + S.movie.name + (S.edl ? " with edit list output/" + S.edl.name : ""), " · ",
+      h("a", {href: S.movie.url, download: S.movie.name, style: "color:var(--accent)"}, "Download")));
+  else main.append(h("div", {class: "empty"}, "No movie yet. Render some shots, then build it. Shots without a clip are left out."));
+}
+
+// ------------------------------------------------------------------ shell
+const VIEWS = {setup: renderSetup, pages: renderPages, shots: renderShots, movie: renderMovie};
+async function go(name) {
+  view = VIEWS[name] ? name : "setup";
+  location.hash = view;
+  document.querySelectorAll("nav button").forEach(b => b.classList.toggle("on", b.dataset.view === view));
+  const main = document.getElementById("main");
+  try { await refreshState(); } catch (e) { return; }
+  main.replaceChildren();
+  try { await VIEWS[view](main); } catch (e) { console.error(e); }
+}
+async function pollJob() {
+  clearTimeout(pollJob.t);
+  let job;
+  try { job = await (await fetch("/api/job?since=" + logNext)).json(); }
+  catch (e) { document.getElementById("status").textContent = "DirectorAI is not running. Start it again with: directorai gui"; pollJob.t = setTimeout(pollJob, 4000); return; }
+  const log = document.getElementById("log");
+  if (job.lines.length) { const stick = log.scrollTop + log.clientHeight >= log.scrollHeight - 30; log.append(job.lines.join("\n") + "\n"); if (stick) log.scrollTop = log.scrollHeight; }
+  logNext = job.next;
+  document.getElementById("spin").hidden = !job.running;
+  document.getElementById("stop").hidden = !job.running;
+  const last = job.lines.length ? job.lines[job.lines.length - 1] : pollJob.last || "";
+  pollJob.last = last;
+  const label = JOB_NAMES[job.name] || "";
+  document.getElementById("status").textContent = !job.name ? "Idle" : job.running ? `${label}… ${last}`
+    : job.returncode === 0 ? `${label}: done. ${last}` : `${label}: stopped with problems. ${last}`;
+  if (wasRunning && !job.running) {
+    if (job.returncode !== 0) { document.getElementById("footer").classList.add("open"); document.getElementById("logtoggle").textContent = "Hide log"; }
+    go(job.name === "plan" && job.returncode === 0 ? "shots" : job.name === "assemble" && job.returncode === 0 ? "movie" : view);
+  }
+  wasRunning = job.running;
+  pollJob.t = setTimeout(pollJob, job.running ? 1000 : 4000);
+}
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => go(b.dataset.view));
+document.getElementById("stop").onclick = () => post("/api/job/stop");
+document.getElementById("logtoggle").onclick = e => { e.target.textContent = document.getElementById("footer").classList.toggle("open") ? "Hide log" : "Show log"; };
+go(view).then(pollJob);
+</script>
+</body>
+</html>

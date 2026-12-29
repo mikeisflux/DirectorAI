@@ -24,5 +24,8 @@ directorai = "directorai.cli:main"
 [tool.setuptools]
 packages = ["directorai"]
 
+[tool.setuptools.package-data]
+directorai = ["gui.html"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
