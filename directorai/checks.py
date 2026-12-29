@@ -11,7 +11,7 @@ from . import comfy
 from .config import Config
 from .render import check_workflow
 
-WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "ltx", "tts")
+WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "ltx", "tts", "upscale")
 
 
 def required_workflows(cfg: Config) -> list[str]:

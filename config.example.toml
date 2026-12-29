@@ -77,4 +77,5 @@ restyle  = "restyle.json"       # optional: redraws each frame in the animation 
 wan_i2v  = "wan_i2v.json"
 wan_flf  = "wan_flf2v.json"     # optional: first/last-frame bridging
 ltx      = "ltx_dialogue.json"  # optional: dialogue shots with audio
+upscale  = "upscale.json"       # optional: enlarges finished clips to the movie size
 tts      = "tts.json"           # optional: reads lines in each character's voice clip

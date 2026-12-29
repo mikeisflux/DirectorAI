@@ -13,6 +13,7 @@ DEFAULT_WORKFLOWS = {
     "wan_flf": "wan_flf2v.json",
     "ltx": "ltx_dialogue.json",
     "tts": "tts.json",
+    "upscale": "upscale.json",
 }
 
 
@@ -99,6 +100,10 @@ class Config:
     @property
     def clips_dir(self) -> Path:
         return self.work_dir / "04_clips"
+
+    @property
+    def upscaled_dir(self) -> Path:
+        return self.work_dir / "04_upscaled"
 
     @property
     def voice_dir(self) -> Path:

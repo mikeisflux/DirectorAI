@@ -63,7 +63,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from .assemble import run_assemble
         from .plan import run_plan
-        from .render import clip_path, frame_path, run_render
+        from .render import clip_path, frame_path, run_render, upscaled_path
         from .voice import forget
 
         if args.command == "plan":
@@ -88,6 +88,7 @@ def main(argv: list[str] | None = None) -> int:
                     frame_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     (cfg.clean_dir / f"{sid}.png").unlink(missing_ok=True)
                     clip_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
+                    upscaled_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     forget(cfg, sid)
             return 1 if run_render(cfg, only) else 0
         elif args.command == "assemble":

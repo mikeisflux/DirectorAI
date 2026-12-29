@@ -72,6 +72,16 @@ def set_image(wf: dict, title: str, uploaded_name: str) -> None:
     inputs["image"] = uploaded_name
 
 
+def set_video(wf: dict, title: str, uploaded_name: str) -> None:
+    nid = find_node(wf, title)
+    inputs = wf[nid]["inputs"]
+    for key in ("file", "video"):  # core Load Video / VideoHelperSuite Load Video
+        if key in inputs:
+            inputs[key] = uploaded_name
+            return
+    raise ComfyError(f"Node {title!r} has no 'file' or 'video' input (expected a Load Video node).")
+
+
 def set_audio(wf: dict, title: str, uploaded_name: str) -> None:
     nid = find_node(wf, title)
     inputs = wf[nid]["inputs"]

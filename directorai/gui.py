@@ -24,7 +24,7 @@ from .checks import WORKFLOW_KEYS, required_workflows, run_checks
 from .config import Config, apply_dict, load_config, save_config, to_dict
 from .ingest import IMAGE_EXTS, SCRIPT_EXTS, _is_page, natural_key
 from .plan import load_shots, save_shots
-from .render import TITLES, check_workflow, clip_path, frame_path
+from .render import TITLES, check_workflow, clip_path, final_clip, frame_path
 
 BOOK_EXTS = {".pdf", ".cbz", ".cbr"}
 THUMB_H = 280
@@ -35,6 +35,7 @@ WORKFLOW_INFO = {
     "restyle": ("Redraw in cartoon style", "Image-edit graph that repaints each frame in the movie's look."),
     "wan_flf": ("Bridge two panels", "Wan first/last-frame graph for motion that runs from one panel into the next."),
     "ltx": ("Spoken dialogue", "LTX image-to-video with audio, for shots where a character speaks."),
+    "upscale": ("Upscale the clips", "Video upscaling graph. Clips are generated small, then enlarged by this before the movie is built."),
     "tts": ("Character voices", "Voice-cloning text-to-speech. Reads each spoken line in the voice clip you gave that character."),
 }
 JOB_COMMANDS = {"plan", "render", "assemble", "run"}
@@ -287,7 +288,7 @@ class App:
             media[s["shot_id"]] = {
                 "panel": self._file_info(cfg, panel),
                 "frame": self._file_info(cfg, frame_path(cfg, s)),
-                "clip": self._file_info(cfg, clip_path(cfg, s)),
+                "clip": self._file_info(cfg, final_clip(cfg, s)),
                 "voice": self._file_info(cfg, line) if line else None,
             }
         return {"shots": shots, "media": media}

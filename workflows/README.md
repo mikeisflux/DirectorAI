@@ -27,6 +27,7 @@ on the nodes inside; a title on the box itself is not exported.
 | `restyle.json` (optional) | `INPUT_IMAGE`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `upscale.json` (optional) | `INPUT_VIDEO`, `OUTPUT_VIDEO` | |
 | `tts.json` (optional) | `TTS_TEXT`, `VOICE_SAMPLE`, `OUTPUT_AUDIO` | |
 
 ## Removing speech bubbles: `clean.json`
@@ -42,6 +43,19 @@ its Load Image node `INPUT_PANEL`, its Save Image node `OUTPUT_IMAGE`, and the
 node holding the edit instruction `POSITIVE_PROMPT`. The instruction comes from
 `clean_prompt` in `config.toml`. Cleaned panels are kept in `work/02_clean/`;
 check a few before rendering video.
+
+## Generate small, then upscale: `upscale.json`
+
+Video models are much faster, and often steadier, at a small size. With
+`upscale.json` present, set your video graphs to a small 16:9 size (832x480)
+and every finished clip is enlarged before it goes into the movie.
+
+Use any video upscaling graph: a **Load Video** node titled `INPUT_VIDEO`, an
+upscale model applied to the frames (or a video upscaler such as SeedVR2), and
+a **Save Video** node titled `OUTPUT_VIDEO`. Aim its output at the movie size
+set in `config.toml` (`width` / `height`); `assemble` conforms the last few
+pixels. Sound is kept: if the graph drops it, it is taken from the original
+clip.
 
 ## One voice per character: `tts.json`
 

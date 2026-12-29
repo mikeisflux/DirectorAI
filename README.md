@@ -220,6 +220,10 @@ For every shot without a clip:
    - otherwise → Wan I2V
 
    Missing optional graphs fall back to Wan I2V.
+3. **Upscale** (only if `workflows/upscale.json` exists): every finished clip
+   is enlarged by a video upscaling graph into `work/04_upscaled/`, and that
+   version goes into the movie. This lets the video graph run at a small, fast
+   size (for example 832x480) while the movie is 1280x720 or 1920x1080.
 
 Rendering is resumable: stop any time and re-run. A failed shot is reported and
 skipped, and retried on the next run. To redo shots you do not like:

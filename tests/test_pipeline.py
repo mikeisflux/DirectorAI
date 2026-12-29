@@ -289,3 +289,36 @@ def test_character_voices(tmp_path, servers, monkeypatch, capsys):
     (tmp_path / "voices/mara.flac").unlink()
     assert main(["render"]) == 1
     assert "voice clip for Mara is missing" in capsys.readouterr().out
+
+
+def test_upscale(tmp_path, servers, monkeypatch):
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows/wan_i2v.json").write_text(json.dumps(api_workflow("wan")))
+    (tmp_path / "workflows/upscale.json").write_text(json.dumps({
+        "1": {"class_type": "LoadVideo", "inputs": {"file": ""}, "_meta": {"title": "INPUT_VIDEO"}},
+        "20": {"class_type": "upscale", "inputs": {}, "_meta": {"title": "OUTPUT_VIDEO"}}}))
+    (tmp_path / "config.toml").write_text(f'comfy_server = "{addr}"\nreframe = "blur"\n')
+    assert main(["plan", "--no-vlm"]) == 0
+
+    # clips first, then every clip through the upscaler
+    assert main(["render", "--shots", "shot_0001", "shot_0002"]) == 0
+    sent = list(state["prompts"].values())
+    assert [w["20"]["class_type"] for w in sent] == ["wan", "wan", "upscale", "upscale"]
+    assert sent[2]["1"]["inputs"]["file"] == "directorai_shot_0001.mp4"
+    assert sorted(p.name for p in (tmp_path / "work/04_upscaled").iterdir()) == ["shot_0001.mp4", "shot_0002.mp4"]
+    assert main(["render", "--shots", "shot_0001", "shot_0002"]) == 0 and len(state["prompts"]) == 4
+
+    # a redone clip is upscaled again; the movie is built from the upscaled clips
+    assert main(["render", "--shots", "shot_0001", "--redo"]) == 0
+    assert [w["20"]["class_type"] for w in list(state["prompts"].values())[4:]] == ["wan", "upscale"]
+    from directorai.config import load_config
+    from directorai.render import final_clip
+    assert final_clip(load_config(None), {"shot_id": "shot_0001"}).parent.name == "04_upscaled"
+    assert final_clip(load_config(None), {"shot_id": "shot_0003"}).parent.name == "04_clips"
+    assert main(["assemble"]) == 0 and (tmp_path / "output/rough_cut.mp4").exists()

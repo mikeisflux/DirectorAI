@@ -18,6 +18,7 @@ TITLES = {
     "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "tts": (("TTS_TEXT", "VOICE_SAMPLE", "OUTPUT_AUDIO"), ()),
+    "upscale": (("INPUT_VIDEO", "OUTPUT_VIDEO"), ()),
 }
 
 
@@ -43,6 +44,18 @@ def frame_path(cfg: Config, shot: dict) -> Path:
 
 def clip_path(cfg: Config, shot: dict) -> Path:
     return cfg.clips_dir / f"{shot['shot_id']}.mp4"
+
+
+def upscaled_path(cfg: Config, shot: dict) -> Path:
+    return cfg.upscaled_dir / f"{shot['shot_id']}.mp4"
+
+
+def final_clip(cfg: Config, shot: dict) -> Path:
+    """The clip that goes into the movie: the upscaled one if it was made from the current clip."""
+    clip, up = clip_path(cfg, shot), upscaled_path(cfg, shot)
+    if clip.exists() and up.exists() and up.stat().st_mtime >= clip.stat().st_mtime:
+        return up
+    return clip
 
 
 def shot_kind(shot: dict, has_next: bool, available: set[str], voiced: bool = False) -> str:
@@ -165,6 +178,15 @@ def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dic
     client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), clip_path(cfg, shot))
 
 
+def _upscale_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict) -> None:
+    wf = copy.deepcopy(template)
+    name = client.upload_file(clip_path(cfg, shot), f"directorai_{shot['shot_id']}.mp4", "video/mp4")
+    comfy.set_video(wf, "INPUT_VIDEO", name)
+    comfy.randomize_seeds(wf)
+    outputs = client.run(wf)
+    client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), upscaled_path(cfg, shot))
+
+
 def run_render(cfg: Config, only: set[str] | None = None) -> int:
     """Render every missing frame and clip. Returns the number of failed shots."""
     shots = load_shots(cfg.shot_list_path)
@@ -202,6 +224,11 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
         else:
             templates[key] = comfy.load_workflow(cfg.workflow_path(key))
 
+    if cfg.workflow_path("upscale").exists():
+        if errs := check_workflow(cfg, "upscale"):
+            raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+        templates["upscale"] = comfy.load_workflow(cfg.workflow_path("upscale"))
+        cfg.upscaled_dir.mkdir(parents=True, exist_ok=True)
     if cfg.workflow_path("tts").exists():
         if errs := check_workflow(cfg, "tts"):
             raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
@@ -268,6 +295,17 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
                 _make_clip(cfg, client, templates[kind], s, nxt, kind, need)
             except (comfy.ComfyError, OSError) as e:
                 failed[sid] = f"clip: {e}"
+                print(f"  ! {e}")
+
+    # Pass 3: upscale, after every clip, so the video and upscale models are each loaded once.
+    if "upscale" in templates:
+        todo = [s for s in selected if clip_path(cfg, s).exists() and final_clip(cfg, s) != upscaled_path(cfg, s)]
+        for i, s in enumerate(todo, start=1):
+            print(f"[upscale {i}/{len(todo)}] {s['shot_id']}")
+            try:
+                _upscale_clip(cfg, client, templates["upscale"], s)
+            except (comfy.ComfyError, OSError) as e:
+                failed[s["shot_id"]] = f"upscale: {e}"
                 print(f"  ! {e}")
 
     have = sum(1 for s in shots if clip_path(cfg, s).exists())
