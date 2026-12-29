@@ -28,6 +28,15 @@ min_panel_area = 0.035    # ignore regions smaller than this fraction of the pag
 # Set both to 0 if the file holds story pages only. Loose images are never trimmed.
 skip_front_pages = 2
 skip_back_pages  = 2
+# Other pages to leave out, such as ads. Numbers are the page numbers of the
+# file itself (what a PDF viewer shows; page 1 is the front cover).
+skip_pages = []            # e.g. [12, 13, "27-28"]
+# Double-page spreads: the left-hand page number of each (same numbering).
+# The two pages are joined into one image, so panels running across both
+# pages are cut out whole.
+spread_pages = []          # e.g. [8, 20]  or  ["8-9", "20-21"]
+# Also join facing pages automatically when the artwork runs across the fold.
+detect_spreads = true
 
 # Instruction given to the optional text-removal workflow (workflows/clean.json)
 clean_prompt = "Remove all speech bubbles, thought bubbles, captions and sound-effect lettering. Fill in the artwork behind them. Keep everything else exactly the same."

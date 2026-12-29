@@ -47,6 +47,30 @@ Then:
    Change `skip_front_pages` / `skip_back_pages` in `config.toml`, or pass
    `directorai plan --skip-front 1 --skip-back 0`; use 0 for a file with story
    pages only. Loose image files are never skipped.
+
+   To leave out ad pages, list them in `skip_pages`. To mark double-page
+   spreads, list the left-hand page of each in `spread_pages`. Both use the
+   file's own page numbers (what a PDF viewer shows; page 1 is the front
+   cover):
+
+   ```toml
+   skip_pages   = [12, 13, "27-28"]
+   spread_pages = [8, 20]
+   ```
+
+   or for one run: `directorai plan --skip-pages 12 13 27-28 --spreads 8 20`.
+
+   A spread's two pages are joined into one image before panel detection, so a
+   spread with several panels running across both pages is cut into those
+   panels, each whole. Facing pages whose artwork visibly runs across the fold
+   are also joined automatically (`detect_spreads = true`), and a PDF page that
+   is already double-width is treated as a spread. `plan` prints every page it
+   skips and every spread it joins, and `work/01_pages/pages.json` lists the
+   result; if the auto-detection joins something it should not, set
+   `detect_spreads = false` and list the spreads yourself.
+
+   With `PAGE n` headings in the script, page 1 is the first page that is kept,
+   skipped pages are not counted, and a spread counts as two pages.
 2. Put the script next to them as `.txt` or `.md`. If it has `PAGE 1`,
    `PAGE 2` ... headings, each panel is matched against its own page's text;
    otherwise the script is aligned by position through the comic.

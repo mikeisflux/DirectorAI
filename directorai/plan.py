@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import vlm
 from .config import Config
-from .ingest import extract_pages, read_script
+from .ingest import extract_pages, load_page_meta, read_script
 from .panels import slice_page
 from .script import ScriptIndex
 
@@ -29,7 +29,8 @@ def save_shots(path: Path, shots: list[dict]) -> None:
 
 
 def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[dict]:
-    pages = extract_pages(cfg.input_dir, cfg.pages_dir, cfg.skip_front_pages, cfg.skip_back_pages)
+    pages = extract_pages(cfg.input_dir, cfg.pages_dir, cfg.skip_front_pages, cfg.skip_back_pages,
+                          cfg.skip_pages, cfg.spread_pages, cfg.detect_spreads)
     if not pages:
         raise RuntimeError(f"No comic pages found in {cfg.input_dir}/ (png, jpg, webp, cbz, cbr, pdf).")
     script = ScriptIndex(read_script(cfg.input_dir))
@@ -40,15 +41,19 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
     for old in cfg.panels_dir.glob("p*_panel*.png") if cfg.panels_dir.exists() else []:
         old.unlink()
     records: list[dict] = []
-    for page_no, page in enumerate(pages, start=1):
-        records += slice_page(page, page_no, cfg.panels_dir, cfg.min_panel_area, cfg.reading_order == "rtl")
+    for page_no, (page, meta) in enumerate(zip(pages, load_page_meta(cfg.pages_dir)), start=1):
+        # a spread is two pages of area, so a panel is a smaller fraction of it
+        min_area = cfg.min_panel_area / 2 if meta["spread"] else cfg.min_panel_area
+        records += slice_page(page, page_no, cfg.panels_dir, min_area, cfg.reading_order == "rtl",
+                              extra={"source": meta["source"], "script_pages": meta["script_pages"]})
     print(f"[panels] {len(records)} panels. Check the numbered overlays in {cfg.panels_dir / '_debug'}/")
 
     # Keep hand edits: reuse existing entries for panels we already directed.
     previous: dict[str, dict] = {}
     if cfg.shot_list_path.exists() and not force:
         try:
-            previous = {s["panel_path"]: s for s in load_shots(cfg.shot_list_path)}
+            # keyed by source too: skipping pages or joining spreads renumbers the panel files
+            previous = {(s["panel_path"], s.get("source")): s for s in load_shots(cfg.shot_list_path)}
         except (ValueError, KeyError, json.JSONDecodeError):
             previous = {}
 
@@ -59,7 +64,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
         if rec["panel"] == 1:
             used_on_page = []
         shot_id = f"shot_{i + 1:04d}"
-        old = previous.get(rec["panel_path"])
+        old = previous.get((rec["panel_path"], rec["source"]))
         if old and not old.get("needs_review"):
             shot = {**old, **rec, "shot_id": shot_id}
             print(f"  {shot_id}  kept from existing shot list")
@@ -70,12 +75,14 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
                 try:
                     data = vlm.analyze_panel(
                         Path(rec["panel_path"]),
-                        script.excerpt(rec["page"], i / max(1, len(records) - 1)),
+                        "\n\n".join(filter(None, dict.fromkeys(
+                            script.excerpt(n, i / max(1, len(records) - 1)) for n in rec["script_pages"]))),
                         used_on_page,
                         ollama_url=cfg.ollama_url,
                         model=cfg.ollama_model,
                         characters=cfg.characters,
-                        position=f"page {rec['page']}, panel {rec['panel']} of {rec['panels_on_page']}",
+                        position=f"script page {'-'.join(map(str, rec['script_pages']))}"
+                                 f"{' (double-page spread)' if len(rec['script_pages']) > 1 else ''}, panel {rec['panel']} of {rec['panels_on_page']}",
                     )
                 except vlm.VLMError as e:
                     print(f"  ! {shot_id}: {e}")

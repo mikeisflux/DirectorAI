@@ -130,6 +130,7 @@ def test_full_pipeline(tmp_path, servers, monkeypatch, capsys):
     assert [s["workflow_type"] for s in shots] == ["wan_i2v", "ltx_dialogue", "wan_i2v"]
     assert shots[0]["bridge_with_next"] is True and shots[2]["bridge_with_next"] is False  # last never bridges
     assert "HIM: Hello there" in state["ollama_calls"][0]
+    assert shots[0]["source"] == "page1.png" and shots[0]["script_pages"] == [1]
     assert "- Mara: silver bob, red jacket" in state["ollama_calls"][0]
     assert shots[0]["characters"] == ["mara", "Stranger"] and shots[1]["characters"] == []
     assert "Hello there" in state["ollama_calls"][2].split("already used")[1]

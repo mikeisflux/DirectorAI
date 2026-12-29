@@ -7,7 +7,8 @@ import pytest
 
 from directorai import comfy, vlm
 from directorai.config import load_config
-from directorai.ingest import extract_pages, natural_key, read_script
+from directorai.ingest import (extract_pages, load_page_meta, looks_like_spread, natural_key,
+                               parse_page_list, parse_spread_list, read_script)
 from directorai.panels import detect_panels, sort_reading_order
 from directorai.script import ScriptIndex
 
@@ -131,7 +132,7 @@ def test_config(tmp_path):
 
 
 def test_pdf_cover_skipping(tmp_path, capsys):
-    import fitz
+    import pymupdf as fitz
 
     src = tmp_path / "input"
     src.mkdir()
@@ -149,3 +150,84 @@ def test_pdf_cover_skipping(tmp_path, capsys):
     ref = np.frombuffer(want.samples, np.uint8).reshape(want.height, want.width, want.n)[:, :, :3]
     assert np.array_equal(got[:, :, ::-1], ref)
     assert len(extract_pages(src, tmp_path / "pages", skip_front=1, skip_back=0)) == 7
+
+
+def art(seed, w=800, h=1200):
+    """Smooth full-bleed 'artwork' with no margins."""
+    rng = np.random.default_rng(seed)
+    small = rng.integers(0, 255, (h // 60, w // 60, 3), dtype=np.uint8)
+    return cv2.resize(small, (w, h), interpolation=cv2.INTER_CUBIC)
+
+
+def test_page_list_parsing():
+    assert parse_page_list([3, "12-14", "7"]) == {3, 7, 12, 13, 14}
+    assert parse_spread_list([8, "20-21"]) == {8, 20}
+    for bad in (["x"], [0], ["5-3"], [True]):
+        with pytest.raises(ValueError):
+            parse_page_list(bad)
+    with pytest.raises(ValueError):
+        parse_spread_list(["8-12"])
+
+
+def test_spread_detection():
+    spread = art(1, w=1600)
+    left, right = spread[:, :800], spread[:, 800:]
+    assert looks_like_spread(left, right)
+    assert not looks_like_spread(right, left)            # wrong order: edges do not meet
+    assert not looks_like_spread(art(2), art(3))         # two unrelated full-bleed pages
+    assert not looks_like_spread(make_page(), make_page())  # white margins at the fold
+    assert not looks_like_spread(spread, spread)         # already double-width
+
+
+def test_skip_ads_and_join_spreads(tmp_path, capsys):
+    """10-page book: covers 1,2,9,10; ad on 5; pages 6-7 are a spread with panels across the fold."""
+    spread = np.full((1200, 1600, 3), 255, np.uint8)
+    cv2.rectangle(spread, (60, 60), (1540, 560), (90, 60, 160), -1)      # one panel across both pages
+    cv2.rectangle(spread, (60, 640), (700, 1140), (60, 140, 90), -1)     # left page only
+    cv2.rectangle(spread, (760, 640), (1540, 1140), (160, 120, 40), -1)  # crosses the fold too
+    imgs = {i: art(i) for i in (1, 2, 5, 9, 10)}
+    imgs.update({3: make_page(), 4: make_page(), 6: spread[:, :800], 7: spread[:, 800:], 8: make_page()})
+    src = tmp_path / "input"
+    src.mkdir()
+    with zipfile.ZipFile(src / "book.cbz", "w") as zf:
+        for i, img in imgs.items():
+            zf.writestr(f"{i:03d}.png", cv2.imencode(".png", img)[1].tobytes())
+
+    pages_dir = tmp_path / "pages"
+    pages = extract_pages(src, pages_dir, 2, 2, skip_pages=[5], detect_spreads=True)
+    meta = load_page_meta(pages_dir)
+    assert [m["source"] for m in meta] == ["book.cbz p3", "book.cbz p4", "book.cbz p6-7", "book.cbz p8"]
+    assert [m["script_pages"] for m in meta] == [[1], [2], [3, 4], [5]]
+    assert [m["spread"] for m in meta] == [False, False, True, False]
+    out = capsys.readouterr().out
+    assert "skipping page(s) 5" in out and "p6-7 joined (auto-detected)" in out
+    joined = cv2.imread(str(pages[2]))
+    assert joined.shape[:2] == (1200, 1600)
+
+    boxes = sort_reading_order(detect_panels(joined, 0.035 / 2))
+    assert len(boxes) == 3
+    assert boxes[0][2] > 1400                                   # top panel spans both pages
+    assert boxes[1][0] < 100 and boxes[2][0] + boxes[2][2] > 1500 and boxes[2][0] < 800
+
+    # same result with detection off and the spread listed by hand; bad entries are reported
+    extract_pages(src, pages_dir, 2, 2, skip_pages=[5, 40], spread_pages=["6-7", 4], detect_spreads=False)
+    assert [m["source"] for m in load_page_meta(pages_dir)] == [m["source"] for m in meta]
+    out = capsys.readouterr().out
+    assert "listed in spread_pages" in out and "spread_pages [4] not joined" in out and "[40] are beyond" in out
+    # nothing listed, detection off: pages stay separate
+    assert len(extract_pages(src, pages_dir, 2, 2, skip_pages=[5])) == 5
+
+
+def test_double_width_pdf_page(tmp_path):
+    import pymupdf
+
+    src = tmp_path / "input"
+    src.mkdir()
+    doc = pymupdf.open()
+    for w in (200, 400, 200):
+        doc.new_page(width=w, height=300)
+    doc.save(src / "b.pdf")
+    extract_pages(src, tmp_path / "pages", detect_spreads=True)
+    meta = load_page_meta(tmp_path / "pages")
+    assert [m["spread"] for m in meta] == [False, True, False]
+    assert [m["script_pages"] for m in meta] == [[1], [2, 3], [4]]

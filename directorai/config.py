@@ -35,6 +35,11 @@ class Config:
     # pages dropped from the start / end of each PDF, CBZ or CBR (covers)
     skip_front_pages: int = 2
     skip_back_pages: int = 2
+    # other pages to drop (ads), numbered as in the file: page 1 is the front cover
+    skip_pages: list = field(default_factory=list)
+    # left-hand page number of each double-page spread, same numbering
+    spread_pages: list = field(default_factory=list)
+    detect_spreads: bool = True
 
     clean_prompt: str = (
         "Remove all speech bubbles, thought bubbles, captions and sound-effect lettering. "
@@ -108,6 +113,10 @@ class Config:
             raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
         if self.skip_front_pages < 0 or self.skip_back_pages < 0:
             raise ValueError("skip_front_pages and skip_back_pages cannot be negative")
+        from .ingest import parse_page_list, parse_spread_list
+
+        parse_page_list(self.skip_pages, "skip_pages")
+        parse_spread_list(self.spread_pages)
         if self.width % 2 or self.height % 2:
             raise ValueError("width and height must be even numbers")
 

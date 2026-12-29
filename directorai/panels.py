@@ -82,6 +82,7 @@ def slice_page(
     panels_dir: Path,
     min_area: float = 0.035,
     rtl: bool = False,
+    extra: dict | None = None,
 ) -> list[dict]:
     """Crop one page into panel PNGs. Returns one record per panel, in reading order."""
     img = cv2.imread(str(page_path), cv2.IMREAD_COLOR)
@@ -107,6 +108,7 @@ def slice_page(
             "panel": i,
             "panels_on_page": len(boxes),
             "panel_path": out.as_posix(),
+            **(extra or {}),
         })
     cv2.imwrite(str(debug_dir / f"p{page_no:04d}.jpg"), debug)
     return records

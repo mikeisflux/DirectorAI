@@ -69,6 +69,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--skip-front", type=int, metavar="N", help="pages to drop from the start of each PDF/CBZ/CBR (default: config, 2)")
     p.add_argument("--skip-back", type=int, metavar="N", help="pages to drop from the end of each PDF/CBZ/CBR (default: config, 2)")
 
+    p.add_argument("--skip-pages", nargs="+", metavar="PAGES", help="other pages to drop, e.g. 12 13 27-28 (numbered as in the file)")
+    p.add_argument("--spreads", nargs="+", metavar="PAGE", help="left-hand page of each double-page spread, e.g. 8 20 (numbered as in the file)")
+    p.add_argument("--no-detect-spreads", action="store_true", help="do not auto-join facing pages whose art runs across the fold")
+
     p = sub.add_parser("render", help="render frames and clips for every shot that has none yet")
     p.add_argument("--shots", nargs="+", metavar="SHOT_ID", help="only these shots, e.g. shot_0007")
     p.add_argument("--redo", action="store_true", help="with --shots: delete their existing frames/clips first")
@@ -94,6 +98,12 @@ def main(argv: list[str] | None = None) -> int:
                 cfg.skip_front_pages = args.skip_front
             if args.skip_back is not None:
                 cfg.skip_back_pages = args.skip_back
+            if args.skip_pages is not None:
+                cfg.skip_pages = args.skip_pages
+            if args.spreads is not None:
+                cfg.spread_pages = args.spreads
+            if args.no_detect_spreads:
+                cfg.detect_spreads = False
             cfg.validate()
             run_plan(cfg, use_vlm=not args.no_vlm, force=args.force)
         elif args.command == "render":
