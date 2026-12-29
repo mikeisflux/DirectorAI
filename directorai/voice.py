@@ -71,18 +71,23 @@ def seconds(path: Path) -> float | None:
         return None
 
 
+def upload_sample(cfg: Config, client: comfy.ComfyClient, name: str, uploaded: dict[str, str]) -> str:
+    """Put a character's voice clip on the ComfyUI side (once per run) and return its name there."""
+    sample = Path(cfg.voices[name])
+    if not sample.is_file():
+        raise comfy.ComfyError(f"the voice clip for {name} is missing: {sample}")
+    if name not in uploaded:
+        slug = re.sub(r"[^A-Za-z0-9_-]", "_", name)
+        uploaded[name] = client.upload_file(sample, f"directorai_voice_{slug}{sample.suffix.lower()}")
+    return uploaded[name]
+
+
 def make_voice(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, uploaded: dict[str, str]) -> Path:
     """Run the TTS graph for one shot. `uploaded` caches each voice clip's name on the ComfyUI side."""
     want = wanted(cfg, shot)
-    sample = Path(want["sample"])
-    if not sample.is_file():
-        raise comfy.ComfyError(f"the voice clip for {want['speaker']} is missing: {sample}")
-    if want["speaker"] not in uploaded:
-        slug = re.sub(r"[^A-Za-z0-9_-]", "_", want["speaker"])
-        uploaded[want["speaker"]] = client.upload_file(sample, f"directorai_voice_{slug}{sample.suffix.lower()}")
     wf = copy.deepcopy(template)
     comfy.set_text(wf, "TTS_TEXT", want["line"])
-    comfy.set_audio(wf, "VOICE_SAMPLE", uploaded[want["speaker"]])
+    comfy.set_audio(wf, "VOICE_SAMPLE", upload_sample(cfg, client, want["speaker"], uploaded))
     # seeds stay as saved in the graph: the same seed keeps a character's delivery steadier from line to line
     outputs = client.run(wf)
     file = comfy.pick_audio(outputs, comfy.find_node(wf, "OUTPUT_AUDIO"))

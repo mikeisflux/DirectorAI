@@ -165,6 +165,11 @@ With no speaker set, a shot showing exactly one character is spoken by them.
 lays the line over the clip. A line is only re-read when its text, its speaker
 or the voice clip changes.
 
+**Lip-synced alternative.** If your `ltx_dialogue.json` graph takes a reference
+voice (LTX-2.3 ID LoRA: a Load Audio node titled `VOICE_SAMPLE`), no `tts.json`
+is needed: every line whose speaker has a voice clip is rendered by that graph,
+spoken in the clip's voice with the mouth in sync.
+
 A speaker without a voice clip is handled as before: LTX invents a voice from
 the shot's voice description, which will not match from shot to shot.
 

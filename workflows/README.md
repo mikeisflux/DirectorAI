@@ -21,12 +21,12 @@ on the nodes inside; a title on the box itself is not exported.
 
 | File | Required titles | Optional titles |
 |---|---|---|
-| `wan_i2v.json` | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `wan_i2v.json` | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT`, `DURATION` |
 | `clean.json` (optional) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `outpaint.json` (only if `reframe = "outpaint"`) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `OUTPAINT_PAD`, `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `restyle.json` (optional) | `INPUT_IMAGE`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
-| `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
-| `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
+| `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT`, `DURATION` |
+| `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT`, `DURATION`, `VOICE_SAMPLE` |
 | `upscale.json` (optional) | `INPUT_VIDEO`, `OUTPUT_VIDEO` | |
 | `tts.json` (optional) | `TTS_TEXT`, `VOICE_SAMPLE`, `OUTPUT_AUDIO` | |
 
@@ -103,6 +103,11 @@ this graph and to the video graphs is what makes the look truly consistent.
 - `FRAME_COUNT`: the node with the `length` / `num_frames` input (for Wan,
   the WanImageToVideo node). With it, each shot gets its own duration from the
   shot list; without it, every clip has the length saved in the graph.
+- `DURATION`: for graphs that take the clip length in seconds instead of frames
+  (a number node with a `value`). Use it in place of `FRAME_COUNT`.
+- `VOICE_SAMPLE` in `ltx_dialogue.json`: the Load Audio node of an LTX-2.3 ID
+  LoRA graph. Each speaking character's voice clip is put here, and the prompt
+  is sent in that graph's `[VISUAL]` / `[SPEECH]` / `[SOUNDS]` form.
 - `OUTPAINT_PAD`: a **Pad Image for Outpainting** node. DirectorAI scales each
   panel to fit the movie frame and writes the left/top/right/bottom padding
   into this node, so panels of any shape end up at exactly 16:9. Without it,

@@ -322,3 +322,43 @@ def test_upscale(tmp_path, servers, monkeypatch):
     assert final_clip(load_config(None), {"shot_id": "shot_0001"}).parent.name == "04_upscaled"
     assert final_clip(load_config(None), {"shot_id": "shot_0003"}).parent.name == "04_clips"
     assert main(["assemble"]) == 0 and (tmp_path / "output/rough_cut.mp4").exists()
+
+
+def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch):
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    ltx = api_workflow("ltx")
+    del ltx["12"]                                    # this graph takes seconds, not frames
+    ltx["2"] = {"class_type": "LoadAudio", "inputs": {"audio": "ref.mp3"}, "_meta": {"title": "VOICE_SAMPLE"}}
+    ltx["13"] = {"class_type": "PrimitiveFloat", "inputs": {"value": 10.0}, "_meta": {"title": "DURATION"}}
+    for name, wf in (("wan_i2v", api_workflow("wan")), ("ltx_dialogue", ltx), ("tts", tts_workflow())):
+        (tmp_path / f"workflows/{name}.json").write_text(json.dumps(wf))
+    (tmp_path / "voices").mkdir()
+    shutil.copy(tmp_path / "media/line.flac", tmp_path / "voices/mara.flac")
+    (tmp_path / "config.toml").write_text(
+        f'comfy_server = "{addr}"\nreframe = "blur"\nstyle_prompt = "anime"\n[voices]\nMara = "voices/mara.flac"\n')
+    assert main(["plan", "--no-vlm"]) == 0
+    path = tmp_path / "work/shot_list.json"
+    shots = json.loads(path.read_text())
+    shots[0].update(motion_prompt="She turns", dialogue_line="You came back.", speaker="Mara", duration_s=4.0)
+    shots[1].update(dialogue_line="Who?", speaker="Dex", workflow_type="ltx_dialogue")   # no voice clip: plain LTX
+    path.write_text(json.dumps(shots))
+
+    assert main(["render"]) == 0
+    sent = list(state["prompts"].values())
+    assert not any(w["20"]["class_type"] == "SaveAudio" for w in sent)       # the video model speaks; no TTS pass
+    by_shot = {w["1"]["inputs"]["image"]: w for w in sent}
+    one, two = by_shot["directorai_shot_0001.png"], by_shot["directorai_shot_0002.png"]
+    assert one["20"]["class_type"] == "ltx" and one["2"]["inputs"]["audio"] == "directorai_voice_Mara.flac"
+    assert one["10"]["inputs"]["text"].startswith("[VISUAL]: She turns. anime\n[SPEECH]: You came back.\n[SOUNDS]: ")
+    assert one["13"]["inputs"]["value"] == 4.0
+    assert two["20"]["class_type"] == "ltx" and two["2"]["inputs"]["audio"] == "ref.mp3" and '"Who?"' in two["10"]["inputs"]["text"]
+    assert by_shot["directorai_shot_0003.png"]["20"]["class_type"] == "wan"
+
+    assert main(["assemble"]) == 0                   # the clip keeps the sound it was generated with
+    assert 0.9 < duration("work/05_normalized/shot_0001.mp4") < 1.1

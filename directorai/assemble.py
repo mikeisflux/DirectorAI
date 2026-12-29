@@ -122,7 +122,8 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
     with open(concat, "w", encoding="utf-8") as f:
         for i, (s, src) in enumerate(clips, start=1):
             dest = cfg.normalized_dir / f"{s['shot_id']}.mp4"
-            line = voice.voice_path(cfg, s)
+            # a clip that already talks (LTX speaking in the character's voice) keeps its own sound
+            line = None if probe(clip_path(cfg, s))["has_audio"] else voice.voice_path(cfg, s)
             stamp = f"{line.name}:{line.stat().st_mtime_ns}" if line else ""
             if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime or lines_used.get(s["shot_id"], "") != stamp:
                 print(f"[conform {i}/{len(clips)}] {src.name}" + (f" + {voice.speaker_of(cfg, s)}'s line" if line else ""))

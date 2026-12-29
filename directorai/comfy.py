@@ -98,6 +98,15 @@ def set_frame_count(wf: dict, frames: int) -> bool:
     return True
 
 
+def set_duration(wf: dict, seconds: float) -> bool:
+    """For graphs that take the clip length in seconds (a number node titled DURATION)."""
+    nid = find_node(wf, "DURATION", required=False)
+    if nid is None:
+        return False
+    _set_first(wf, nid, ("value", "duration", "seconds"), float(seconds), (int, float))
+    return True
+
+
 def set_padding(wf: dict, left: int, top: int, right: int, bottom: int) -> bool:
     nid = find_node(wf, "OUTPAINT_PAD", required=False)
     if nid is None:

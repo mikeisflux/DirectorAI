@@ -14,9 +14,9 @@ TITLES = {
     "clean": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT")),
     "outpaint": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT", "OUTPAINT_PAD")),
     "restyle": (("INPUT_IMAGE", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT")),
-    "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
-    "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
-    "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
+    "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT", "DURATION")),
+    "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT", "DURATION")),
+    "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT", "DURATION", "VOICE_SAMPLE")),
     "tts": (("TTS_TEXT", "VOICE_SAMPLE", "OUTPUT_AUDIO"), ()),
     "upscale": (("INPUT_VIDEO", "OUTPUT_VIDEO"), ()),
 }
@@ -58,9 +58,14 @@ def final_clip(cfg: Config, shot: dict) -> Path:
     return clip
 
 
-def shot_kind(shot: dict, has_next: bool, available: set[str], voiced: bool = False) -> str:
-    """Which video workflow renders this shot. A voiced shot gets its sound from the character's
-    voice clip, so it never goes to LTX (which would invent a voice of its own)."""
+def shot_kind(shot: dict, has_next: bool, available: set[str], voiced: bool = False, lipsync: bool = False) -> str:
+    """Which video workflow renders this shot.
+
+    lipsync: the speaker has a voice clip and the LTX graph takes one, so LTX speaks the line in
+    that voice. voiced: the line is read by the TTS graph instead and laid over the clip, so the
+    shot must not go to LTX (which would invent a voice of its own)."""
+    if lipsync:
+        return "ltx"
     if shot.get("bridge_with_next") and has_next and "wan_flf" in available:
         return "wan_flf"
     if not voiced and shot.get("workflow_type") == "ltx_dialogue" and shot.get("dialogue_line") and "ltx" in available:
@@ -79,10 +84,15 @@ def character_notes(cfg: Config, shot: dict) -> str:
     return " ".join(f"{name}: {desc.rstrip('. ')}." for name, desc in hits)
 
 
-def build_prompt(cfg: Config, shot: dict, kind: str) -> str:
+def build_prompt(cfg: Config, shot: dict, kind: str, voice_clip: bool = False) -> str:
     prompt = shot["motion_prompt"]
     if notes := character_notes(cfg, shot):
         prompt = f"{prompt.rstrip('. ')}. {notes}"
+    if kind == "ltx" and voice_clip:
+        # the tagged prompt of LTX ID-LoRA graphs, which speak the line in a reference voice
+        manner = shot.get("speaker_voice") or "clear natural speaking voice"
+        return (f"[VISUAL]: {_with_style(cfg, prompt)}\n[SPEECH]: {shot['dialogue_line']}\n"
+                f"[SOUNDS]: {manner.rstrip('. ')}, quiet room tone, no music.")
     if kind == "ltx":
         voice = shot.get("speaker_voice") or "natural voice"
         prompt = f"{prompt.rstrip('. ')}. The character says in a {voice}: \"{shot['dialogue_line']}\""
@@ -157,7 +167,7 @@ def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | 
 
 
 def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, nxt: dict | None, kind: str,
-               min_seconds: float = 0.0) -> None:
+               min_seconds: float = 0.0, voice_clip: str | None = None) -> None:
     wf = copy.deepcopy(template)
     sid = shot["shot_id"]
     first = client.upload_image(frame_path(cfg, shot), f"directorai_{sid}.png")
@@ -166,13 +176,16 @@ def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dic
         comfy.set_image(wf, "LAST_FRAME", client.upload_image(frame_path(cfg, nxt), f"directorai_{nxt['shot_id']}.png"))
     else:
         comfy.set_image(wf, "INPUT_IMAGE", first)
-    comfy.set_text(wf, "POSITIVE_PROMPT", build_prompt(cfg, shot, kind))
+    comfy.set_text(wf, "POSITIVE_PROMPT", build_prompt(cfg, shot, kind, voice_clip is not None))
+    if voice_clip is not None:
+        comfy.set_audio(wf, "VOICE_SAMPLE", voice_clip)
     comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
     seconds = max(float(shot.get("duration_s") or cfg.default_duration), min_seconds)
     if kind == "ltx":
         comfy.set_frame_count(wf, comfy.snap_frames(seconds, cfg.ltx_fps, cfg.ltx_frame_step))
     else:
         comfy.set_frame_count(wf, comfy.snap_frames(seconds, cfg.wan_fps, cfg.wan_frame_step))
+    comfy.set_duration(wf, seconds)
     comfy.randomize_seeds(wf)
     outputs = client.run(wf)
     client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), clip_path(cfg, shot))
@@ -244,9 +257,13 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
 
     failed: dict[str, str] = {}
     nxt_of = {s["shot_id"]: (shots[i + 1] if i + 1 < len(shots) else None) for i, s in enumerate(shots)}
-    voiced = {s["shot_id"]: "tts" in templates and voice.wanted(cfg, s) is not None for s in shots}
-    kinds = {s["shot_id"]: shot_kind(s, nxt_of[s["shot_id"]] is not None, set(templates), voiced[s["shot_id"]])
-             for s in shots}
+    # an LTX graph with a VOICE_SAMPLE node speaks the line itself, lip-synced, in the character's voice
+    ltx_speaks = "ltx" in templates and comfy.find_node(templates["ltx"], "VOICE_SAMPLE", required=False) is not None
+    lipsync = {s["shot_id"]: ltx_speaks and voice.wanted(cfg, s) is not None for s in shots}
+    voiced = {s["shot_id"]: "tts" in templates and not lipsync[s["shot_id"]] and voice.wanted(cfg, s) is not None
+              for s in shots}
+    kinds = {s["shot_id"]: shot_kind(s, nxt_of[s["shot_id"]] is not None, set(templates), voiced[s["shot_id"]],
+                                     lipsync[s["shot_id"]]) for s in shots}
 
     # Pass 0: spoken lines, each in its character's voice. Done first so clips can be made long enough.
     voice_failed: dict[str, str] = {}
@@ -292,7 +309,8 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
                 line = voice.voice_path(cfg, s) if voiced[sid] else None
                 # room for the whole line, within what the video model handles in one clip
                 need = min(10.0, (voice.seconds(line) or 0.0) + 0.4) if line else 0.0
-                _make_clip(cfg, client, templates[kind], s, nxt, kind, need)
+                sample = voice.upload_sample(cfg, client, voice.speaker_of(cfg, s), uploaded) if lipsync[sid] else None
+                _make_clip(cfg, client, templates[kind], s, nxt, kind, need, sample)
             except (comfy.ComfyError, OSError) as e:
                 failed[sid] = f"clip: {e}"
                 print(f"  ! {e}")
