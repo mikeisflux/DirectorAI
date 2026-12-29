@@ -224,11 +224,14 @@ async function renderSetup(main) {
       w.problems.map(p => h("div", {class: "problem"}, p)),
       h("div", {class: "row"}, pick,
         h("button", {class: "btn small", onclick: () => pick.click()}, w.exists ? "Replace file" : "Choose exported file"),
-        w.exists && h("button", {class: "btn small danger", onclick: async () => { await post("/api/workflow/delete", {key: w.key}); await refreshState(); drawSlots(); loadChecks(); }}, "Remove")));
+        w.exists && h("button", {class: "btn small danger", title: "Deletes this graph file from DirectorAI. It does not start anything.", onclick: async () => {
+          if (!confirm(`Delete the graph file for “${w.title}” from DirectorAI?\n\nThis does not start anything. The file is deleted for good, and this step stops working until you choose an exported file again.`)) return;
+          await post("/api/workflow/delete", {key: w.key}); await refreshState(); drawSlots(); loadChecks(); }}, "Clear slot")));
   }));
   drawSlots();
   main.append(h("div", {class: "card"}, h("h3", {}, "ComfyUI graphs"),
-    h("p", {class: "sub"}, "In ComfyUI: open a graph that works, right-click the listed nodes and set their Title exactly as shown, then Workflow > Export (API) and choose that file here."), slots));
+    h("p", {class: "sub"}, "In ComfyUI: open a graph that works, right-click the listed nodes and set their Title exactly as shown, then Workflow > Export (API) and choose that file here."),
+    h("p", {class: "sub"}, "A slot marked “ready” is used automatically on every render. There is nothing to click to start it."), slots));
 
   // look
   const reframe = h("select", {onchange: async e => { await saveConfig({reframe: e.target.value}); await refreshState(); drawSlots(); loadChecks(); }},
