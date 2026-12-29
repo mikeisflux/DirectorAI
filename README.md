@@ -74,6 +74,28 @@ directorai assemble
 
 `directorai run` does all three in one go.
 
+### Look and characters
+
+The defaults aim for a richly rendered 2D animated cartoon, not 3D/CGI:
+`style_prompt` is added to every video prompt and `negative_prompt` rules out
+3D, photoreal and off-model drift. Change both in `config.toml`.
+
+Three things keep characters accurate, in order of effect:
+
+1. **The start frame.** Every clip is animated from the comic panel itself, so
+   characters begin each shot exactly as drawn.
+2. **The character sheet.** List each character under `[characters]` in
+   `config.toml` with their fixed visual traits. `plan` tags who is in each
+   shot (`"characters": ["Mara"]`, editable), and the description is repeated
+   in that shot's prompt so they stay on-model as they move.
+3. **LoRAs in your graphs.** A style LoRA, and a LoRA trained on your
+   characters, added to your ComfyUI graphs gives the strongest consistency.
+   That lives in the graphs, not in DirectorAI.
+
+If the comic's art is not already in the look you want, add the optional
+`restyle.json` workflow to redraw each frame before animation; see
+[workflows/README.md](workflows/README.md).
+
 ### plan
 
 Writes `work/shot_list.json`, one entry per panel:
@@ -87,6 +109,7 @@ Writes `work/shot_list.json`, one entry per panel:
   "motion_prompt": "She turns from the window, slow push-in on her face",
   "dialogue_line": "You came back.",
   "speaker_voice": "soft low female voice",
+  "characters": ["Mara"],
   "duration_s": 4.0,
   "bridge_with_next": false
 }
@@ -109,7 +132,8 @@ For every shot without a clip:
    and sound effects are removed from the panel by an image-edit model.
 1. **Frame**: the panel becomes a 16:9 still, by outpainting in ComfyUI
    (`reframe = "outpaint"`) or locally over a blurred copy of itself
-   (`reframe = "blur"`, no GPU).
+   (`reframe = "blur"`, no GPU). If `workflows/restyle.json` exists, the frame
+   is then redrawn in the animation style.
 2. **Clip**:
    - `bridge_with_next: true` → Wan FLF2V from this shot's frame to the next shot's frame
    - `workflow_type: "ltx_dialogue"` with a `dialogue_line` → LTX, with the line and voice in the prompt

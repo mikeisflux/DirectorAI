@@ -44,7 +44,7 @@ def cmd_check(cfg) -> int:
     report(cfg.input_dir.is_dir(), f"input folder {cfg.input_dir}/", "" if cfg.input_dir.is_dir() else "missing")
 
     required = ["wan_i2v"] + (["outpaint"] if cfg.reframe == "outpaint" else [])
-    for key in ("clean", "outpaint", "wan_i2v", "wan_flf", "ltx"):
+    for key in ("clean", "outpaint", "restyle", "wan_i2v", "wan_flf", "ltx"):
         if key == "outpaint" and cfg.reframe != "outpaint":
             continue
         errs = check_workflow(cfg, key)

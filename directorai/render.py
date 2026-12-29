@@ -13,6 +13,7 @@ from .plan import load_shots
 TITLES = {
     "clean": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT")),
     "outpaint": (("INPUT_PANEL", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT", "OUTPAINT_PAD")),
+    "restyle": (("INPUT_IMAGE", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT")),
     "wan_i2v": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "wan_flf": (("FIRST_FRAME", "LAST_FRAME", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
     "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT")),
@@ -56,8 +57,17 @@ def _with_style(cfg: Config, text: str) -> str:
     return f"{text.rstrip('. ')}. {cfg.style_prompt}" if cfg.style_prompt else text
 
 
+def character_notes(cfg: Config, shot: dict) -> str:
+    """'Name: description' for each character in the shot that has a sheet entry."""
+    known = {name.lower(): (name, desc) for name, desc in cfg.characters.items()}
+    hits = [known[str(c).lower()] for c in shot.get("characters") or [] if str(c).lower() in known]
+    return " ".join(f"{name}: {desc.rstrip('. ')}." for name, desc in hits)
+
+
 def build_prompt(cfg: Config, shot: dict, kind: str) -> str:
     prompt = shot["motion_prompt"]
+    if notes := character_notes(cfg, shot):
+        prompt = f"{prompt.rstrip('. ')}. {notes}"
     if kind == "ltx":
         voice = shot.get("speaker_voice") or "natural voice"
         prompt = f"{prompt.rstrip('. ')}. The character says in a {voice}: \"{shot['dialogue_line']}\""
@@ -77,6 +87,27 @@ def _clean_panel(cfg: Config, client: comfy.ComfyClient, template: dict, shot: d
     outputs = client.run(wf)
     client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), dest)
     return dest
+
+
+def _restyle_frame(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict) -> None:
+    """Redraw a finished 16:9 frame in the target animation style. The unstyled frame is removed on failure."""
+    dest = frame_path(cfg, shot)
+    tmp = dest.with_name(dest.stem + "_styled.png")
+    try:
+        wf = copy.deepcopy(template)
+        comfy.set_image(wf, "INPUT_IMAGE", client.upload_image(dest, f"directorai_{shot['shot_id']}_unstyled.png"))
+        prompt = " ".join(filter(None, [cfg.restyle_prompt, character_notes(cfg, shot)]))
+        comfy.set_text(wf, "POSITIVE_PROMPT", prompt, required=False)
+        comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
+        comfy.randomize_seeds(wf)
+        outputs = client.run(wf)
+        client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), tmp)
+        reframe.cover_exact(tmp, cfg.width, cfg.height)
+        tmp.replace(dest)
+    except BaseException:
+        dest.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | None, shot: dict,
@@ -156,6 +187,10 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
     else:
         templates["clean"] = comfy.load_workflow(cfg.workflow_path("clean"))
         cfg.clean_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.workflow_path("restyle").exists():
+        if errs := check_workflow(cfg, "restyle"):
+            raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+        templates["restyle"] = comfy.load_workflow(cfg.workflow_path("restyle"))
     for key, wanted_by in (("wan_flf", "bridged"), ("ltx", "dialogue")):
         if not cfg.workflow_path(key).exists():
             print(f"[render] {cfg.workflow_path(key).name} not present: {wanted_by} shots fall back to plain Wan I2V.")
@@ -184,6 +219,8 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
         print(f"[frame {i}/{len(todo)}] {s['shot_id']} ({'clean + ' if 'clean' in templates else ''}{cfg.reframe})")
         try:
             _make_frame(cfg, client, templates.get("outpaint"), s, templates.get("clean"))
+            if "restyle" in templates:
+                _restyle_frame(cfg, client, templates["restyle"], s)
         except (comfy.ComfyError, ValueError, OSError) as e:
             failed[s["shot_id"]] = f"frame: {e}"
             print(f"  ! {e}")

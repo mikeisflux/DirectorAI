@@ -20,6 +20,7 @@ ComfyUI UI, mark a few nodes by title, and export them here.
 | `wan_i2v.json` | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 | `clean.json` (optional) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `outpaint.json` (only if `reframe = "outpaint"`) | `INPUT_PANEL`, `OUTPUT_IMAGE` | `OUTPAINT_PAD`, `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
+| `restyle.json` (optional) | `INPUT_IMAGE`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT` |
 | `wan_flf2v.json` (optional) | `FIRST_FRAME`, `LAST_FRAME`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT` |
 
@@ -36,6 +37,23 @@ its Load Image node `INPUT_PANEL`, its Save Image node `OUTPUT_IMAGE`, and the
 node holding the edit instruction `POSITIVE_PROMPT`. The instruction comes from
 `clean_prompt` in `config.toml`. Cleaned panels are kept in `work/02_clean/`;
 check a few before rendering video.
+
+## Changing the art style: `restyle.json`
+
+The video models animate whatever the start frame looks like, so the frame
+decides the look far more than the prompt does. If the comic is already drawn
+the way you want the movie to look, skip this file.
+
+If it is not (flat colours, black and white, sketchy inks), add `restyle.json`:
+an image-edit graph like the one for `clean.json`, with the Load Image node
+titled `INPUT_IMAGE`. Every finished 16:9 frame is redrawn with
+`restyle_prompt` plus the character-sheet entries for that shot.
+
+Each frame is restyled on its own, so this is where characters can drift.
+Compare `work/03_frames/` against the comic before rendering video, and tighten
+`restyle_prompt` and the `[characters]` descriptions until they hold. Adding a
+style LoRA (and, for the best accuracy, a LoRA trained on your characters) to
+this graph and to the video graphs is what makes the look truly consistent.
 
 ## What each title goes on
 

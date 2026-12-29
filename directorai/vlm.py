@@ -21,6 +21,7 @@ Respond ONLY with a JSON object with exactly these keys:
   "motion_prompt": "What moves in the shot: character action, expressions, camera movement, environment. Describe the picture itself; never mention panels, speech bubbles, captions or text.",
   "dialogue_line": "The exact line spoken in this panel, copied from the script or the speech bubble. Empty string if nobody speaks.",
   "speaker_voice": "Short voice description such as 'low gravelly male voice'. Empty string if nobody speaks.",
+  "characters": ["names of the characters visible in this panel, using ONLY names from the known-characters list; empty list if none or no list is given"],
   "duration_s": seconds as a number between 3 and 8,
   "bridge_with_next": false
 }
@@ -69,6 +70,8 @@ def normalize_shot(data: dict, default_duration: float) -> dict:
         "duration_s": round(max(2.0, min(10.0, duration)), 1),
         "bridge_with_next": data.get("bridge_with_next") is True,
     }
+    chars = data.get("characters")
+    out["characters"] = [str(c).strip() for c in chars if str(c).strip()] if isinstance(chars, list) else []
     if not motion or data.get("needs_review"):
         out["needs_review"] = True
         if data.get("review_reason"):
@@ -84,10 +87,13 @@ def analyze_panel(
     ollama_url: str,
     model: str,
     position: str,
+    characters: dict[str, str] | None = None,
     timeout: int = 300,
 ) -> dict:
     """One Ollama chat call. Raises VLMError when no usable JSON comes back."""
     user = f"Panel position: {position}\n\nScript excerpt:\n{excerpt or '(no script provided)'}"
+    if characters:
+        user += "\n\nKnown characters:\n" + "\n".join(f"- {n}: {d}" for n, d in characters.items())
     if used_dialogue:
         user += "\n\nDialogue already used on this page:\n" + "\n".join(f"- {d}" for d in used_dialogue)
     payload = {

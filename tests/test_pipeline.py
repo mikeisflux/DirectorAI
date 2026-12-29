@@ -95,6 +95,7 @@ def servers(tmp_path):
                 state["ollama_calls"].append(req["messages"][1]["content"])
                 shot = [
                     {"workflow_type": "wan_i2v", "motion_prompt": "She walks in", "dialogue_line": "",
+                     "characters": ["mara", "Stranger"],
                      "duration_s": 4, "bridge_with_next": True},
                     {"workflow_type": "ltx_dialogue", "motion_prompt": "He turns", "dialogue_line": "Hello there",
                      "speaker_voice": "deep voice", "duration_s": 5, "bridge_with_next": False},
@@ -121,13 +122,16 @@ def test_full_pipeline(tmp_path, servers, monkeypatch, capsys):
     for name, kind in (("outpaint", "outpaint"), ("wan_i2v", "wan"), ("wan_flf2v", "flf"), ("ltx_dialogue", "ltx")):
         (tmp_path / f"workflows/{name}.json").write_text(json.dumps(api_workflow(kind)))
     (tmp_path / "config.toml").write_text(
-        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nstyle_prompt = "anime"\n')
+        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nstyle_prompt = "anime"\n'
+        '[characters]\nMara = "silver bob, red jacket"\n')
 
     assert main(["plan"]) == 0
     shots = json.loads((tmp_path / "work/shot_list.json").read_text())
     assert [s["workflow_type"] for s in shots] == ["wan_i2v", "ltx_dialogue", "wan_i2v"]
     assert shots[0]["bridge_with_next"] is True and shots[2]["bridge_with_next"] is False  # last never bridges
     assert "HIM: Hello there" in state["ollama_calls"][0]
+    assert "- Mara: silver bob, red jacket" in state["ollama_calls"][0]
+    assert shots[0]["characters"] == ["mara", "Stranger"] and shots[1]["characters"] == []
     assert "Hello there" in state["ollama_calls"][2].split("already used")[1]
 
     # shot 2's first attempt hits a simulated OOM: render reports failure, the rest still renders
@@ -142,7 +146,7 @@ def test_full_pipeline(tmp_path, servers, monkeypatch, capsys):
     flf = next(w for w in sent if w["20"]["class_type"] == "flf")
     assert "shot_0001" in flf["1"]["inputs"]["image"] and "shot_0002" in flf["2"]["inputs"]["image"]
     assert flf["12"]["inputs"]["length"] == 65 and flf["11"]["inputs"]["seed"] != 1
-    assert flf["10"]["inputs"]["text"] == "She walks in. anime"
+    assert flf["10"]["inputs"]["text"] == "She walks in. Mara: silver bob, red jacket. anime"
 
     n_before = len(state["prompts"])
     assert main(["render"]) == 0                      # resume: only the failed shot is retried
@@ -194,3 +198,15 @@ def test_blur_reframe_without_vlm(tmp_path, servers, monkeypatch):
     assert first["10"]["inputs"]["text"].startswith("Remove all speech bubbles")
     assert second["20"]["class_type"] == "wan"
     assert (tmp_path / "work/02_clean/shot_0001.png").exists()
+
+    # restyle.json redraws the finished frame; default style steers away from 3D
+    restyle = api_workflow("clean")
+    restyle["1"]["_meta"]["title"] = "INPUT_IMAGE"
+    (tmp_path / "workflows/restyle.json").write_text(json.dumps(restyle))
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0003"]) == 0
+    clean, styled, video = list(state["prompts"].values())
+    assert "shot_0003_unstyled" in styled["1"]["inputs"]["image"]
+    assert styled["10"]["inputs"]["text"].startswith("Redraw this image")
+    assert "2D cartoon animation" in video["10"]["inputs"]["text"]
+    assert cv2.imread("work/03_frames/shot_0003.png").shape[:2] == (720, 1280)

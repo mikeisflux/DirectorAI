@@ -33,8 +33,11 @@ skip_back_pages  = 2
 clean_prompt = "Remove all speech bubbles, thought bubbles, captions and sound-effect lettering. Fill in the artwork behind them. Keep everything else exactly the same."
 
 default_duration = 5.0    # seconds per shot when the shot list does not say
-style_prompt     = ""     # appended to every prompt, e.g. "2D anime, clean line art"
-negative_prompt  = "text, speech bubble, caption, watermark, comic panel border, extra limbs, deformed, blurry, static frame"
+# The look of the movie. Appended to every video prompt.
+style_prompt     = "high-quality 2D cartoon animation, hand-drawn look, clean confident line art, rich painted shading and lighting, detailed painted backgrounds, fluid full animation, characters stay exactly on-model"
+negative_prompt  = "3D render, CGI, Pixar style, photorealistic, live action, text, speech bubble, caption, watermark, comic panel border, off-model face, changing outfit, changing hairstyle, morphing features, extra limbs, deformed, blurry, static frame"
+# Instruction given to the optional restyle workflow (workflows/restyle.json)
+restyle_prompt   = "Redraw this image as a frame from a high-quality 2D animated cartoon: clean confident line art, rich painted shading and lighting. Keep every character's face, hair, body, outfit and colours exactly the same, and keep the composition and pose unchanged."
 
 # Frame-count rules of the video models (frames = fps * seconds, snapped to n*step+1)
 wan_fps = 16
@@ -44,9 +47,17 @@ ltx_frame_step = 8
 
 comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 
+# Character sheet. The vision model tags which of these appear in each shot,
+# and the description is repeated in that shot's prompt so the video model
+# keeps them on-model. Describe only fixed visual traits. Must stay above [workflows].
+[characters]
+# Mara = "tall woman, short silver bob, amber eyes, scar through left eyebrow, red leather jacket"
+# Dex  = "stocky man, shaved head, thick black beard, round glasses, green work shirt"
+
 [workflows]               # file names inside workflows_dir
 clean    = "clean.json"         # optional: removes speech bubbles / lettering
 outpaint = "outpaint.json"
+restyle  = "restyle.json"       # optional: redraws each frame in the animation style
 wan_i2v  = "wan_i2v.json"
 wan_flf  = "wan_flf2v.json"     # optional: first/last-frame bridging
 ltx      = "ltx_dialogue.json"  # optional: dialogue shots with audio

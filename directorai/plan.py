@@ -74,6 +74,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
                         used_on_page,
                         ollama_url=cfg.ollama_url,
                         model=cfg.ollama_model,
+                        characters=cfg.characters,
                         position=f"page {rec['page']}, panel {rec['panel']} of {rec['panels_on_page']}",
                     )
                 except vlm.VLMError as e:

@@ -7,6 +7,7 @@ from pathlib import Path
 DEFAULT_WORKFLOWS = {
     "clean": "clean.json",
     "outpaint": "outpaint.json",
+    "restyle": "restyle.json",
     "wan_i2v": "wan_i2v.json",
     "wan_flf": "wan_flf2v.json",
     "ltx": "ltx_dialogue.json",
@@ -41,11 +42,24 @@ class Config:
     )
 
     default_duration: float = 5.0
-    style_prompt: str = ""
+    style_prompt: str = (
+        "high-quality 2D cartoon animation, hand-drawn look, clean confident line art, "
+        "rich painted shading and lighting, detailed painted backgrounds, fluid full animation, "
+        "characters stay exactly on-model"
+    )
     negative_prompt: str = (
+        "3D render, CGI, Pixar style, photorealistic, live action, "
         "text, speech bubble, caption, watermark, comic panel border, "
+        "off-model face, changing outfit, changing hairstyle, morphing features, "
         "extra limbs, deformed, blurry, static frame"
     )
+    restyle_prompt: str = (
+        "Redraw this image as a frame from a high-quality 2D animated cartoon: clean confident "
+        "line art, rich painted shading and lighting. Keep every character's face, hair, body, "
+        "outfit and colours exactly the same, and keep the composition and pose unchanged."
+    )
+    # name -> fixed visual description; repeated in the prompt of every shot the character is in
+    characters: dict[str, str] = field(default_factory=dict)
 
     wan_fps: int = 16
     wan_frame_step: int = 4
@@ -115,6 +129,10 @@ def load_config(path: Path | None) -> Config:
             if unknown:
                 raise ValueError(f"Unknown workflow key(s) {sorted(unknown)} in {path}")
             cfg.workflows.update(value)
+        elif key == "characters":
+            if not all(isinstance(v, str) for v in value.values()):
+                raise ValueError(f"[characters] in {path}: each entry must be name = \"description\"")
+            cfg.characters = dict(value)
         elif key.endswith("_dir"):
             setattr(cfg, key, Path(value))
         else:
