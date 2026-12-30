@@ -22,6 +22,8 @@ def cmd_check(cfg) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="directorai", description="Comic pages + script -> rough-cut movie via ComfyUI.")
     parser.add_argument("--config", type=Path, default=None, help="path to config.toml (default: ./config.toml if present)")
+    parser.add_argument("--project", default=None, metavar="NAME",
+                        help="work on this project in projects/ (default: the one last opened in the app)")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("check", help="verify ffmpeg, ComfyUI, Ollama and the workflow files")
@@ -59,13 +61,13 @@ def main(argv: list[str] | None = None) -> int:
             from .gui import serve
 
             return serve(args.config, args.port, open_browser=not args.no_browser)
-        cfg = load_config(args.config)
+        cfg = load_config(args.config, args.project)
         if args.command == "check":
             return cmd_check(cfg)
 
         from .assemble import run_assemble
         from .plan import run_plan
-        from .render import clip_path, frame_path, run_clean, run_render, upscaled_path
+        from .render import clip_path, end_frame_path, frame_path, run_clean, run_render, upscaled_path
         from .voice import forget
 
         if args.command == "plan":
@@ -88,6 +90,7 @@ def main(argv: list[str] | None = None) -> int:
                     parser.error("--redo needs --shots")
                 for sid in only:
                     frame_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
+                    end_frame_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     (cfg.clean_dir / f"{sid}.png").unlink(missing_ok=True)
                     clip_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     upscaled_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)

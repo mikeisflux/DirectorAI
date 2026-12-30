@@ -29,6 +29,7 @@ on the nodes inside; a title on the box itself is not exported.
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT`, `DURATION`, `VOICE_SAMPLE` |
 | `upscale.json` (optional) | `INPUT_VIDEO`, `OUTPUT_VIDEO` | |
 | `tts.json` (optional) | `TTS_TEXT`, `VOICE_SAMPLE`, `OUTPUT_AUDIO` | |
+| `reveal.json` (optional) | `INPUT_IMAGE`, `CHARACTER_REF`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT`, `CHARACTER_REF_2` |
 
 ## Removing speech bubbles: `clean.json`
 
@@ -115,6 +116,15 @@ this graph and to the video graphs is what makes the look truly consistent.
   panel to fit the movie frame and writes the left/top/right/bottom padding
   into this node, so panels of any shape end up at exactly 16:9. Without it,
   the graph must do its own padding.
+
+- `CHARACTER_REF` in `reveal.json`: a second **Load Image** node of an
+  image-edit graph that takes more than one picture (Qwen Image Edit: wire it
+  to `image2` of the text-encode node, and `CHARACTER_REF_2` to `image3`).
+  `INPUT_IMAGE` gets the shot's 16:9 frame and `CHARACTER_REF` the reference
+  picture of a character who comes into view without being in the panel. The
+  picture it saves becomes the shot's last frame, and `wan_flf2v.json` moves
+  the camera from the panel to it, so this graph is only used together with
+  that one.
 
 Seeds are randomised on every job. The video graph should be set to the same
 aspect ratio as the movie (for example 832x480 or 1280x720 for a 16:9 movie);

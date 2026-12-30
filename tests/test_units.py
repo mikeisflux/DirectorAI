@@ -360,3 +360,34 @@ def test_voiceover_timing(tmp_path):
     assert voice.thinker_of(cfg, {"characters": ["Mara", "Dex"]}) is None
     assert voice.wanted(cfg, {"narration": "Later."}, "narration")["speaker"] == "The Narrator"
     assert voice.wanted(cfg, {"thought": "Hm."}, "thought") is None
+
+
+def test_voice_reference_excerpt(tmp_path):
+    """A dialogue graph gets a short piece of a long voice clip; a short clip is sent as it is."""
+    import shutil
+    import subprocess
+
+    import pytest
+
+    from directorai import voice
+    from directorai.config import Config
+
+    if not shutil.which("ffmpeg"):
+        pytest.skip("ffmpeg not installed")
+    long, short = tmp_path / "long.mp3", tmp_path / "short.wav"
+    # two seconds of silence, then a tone: the excerpt starts at the first sound
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=2", "-f", "lavfi",
+                    "-i", "sine=frequency=300:duration=14", "-filter_complex", "[0][1]concat=n=2:v=0:a=1", str(long)], check=True)
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=4", str(short)], check=True)
+    cfg = Config(work_dir=tmp_path / "work")
+    cut = voice.reference_excerpt(cfg, long, "Mara")
+    assert cut == cfg.voice_dir / "_ref_Mara.flac" and abs(voice.seconds(cut) - 5.0) < 0.2
+    loud = subprocess.run(["ffmpeg", "-v", "info", "-t", "1", "-i", str(cut), "-af", "volumedetect", "-f", "null", "-"],
+                          capture_output=True, text=True).stderr
+    assert "mean_volume: -9" not in loud and "mean_volume: -inf" not in loud
+    made = cut.stat().st_mtime_ns
+    assert voice.reference_excerpt(cfg, long, "Mara") == cut and cut.stat().st_mtime_ns == made  # kept, not cut again
+    assert voice.reference_excerpt(cfg, short, "Dex") == short
+    cfg.ltx_voice_seconds = 0
+    assert voice.reference_excerpt(cfg, long, "Mara") == long
+    assert voice.reference_excerpt(cfg, tmp_path / "missing.wav", "X") == tmp_path / "missing.wav"

@@ -19,12 +19,12 @@ from urllib.parse import parse_qs, unquote, urlparse
 import cv2
 import numpy as np
 
-from . import comfy, voice
+from . import comfy, projects, refs, voice
 from .checks import WORKFLOW_KEYS, required_workflows, run_checks
-from .config import Config, apply_dict, load_config, save_config, to_dict
+from .config import PROJECT_DIRS, Config, apply_dict, load_config, save_config, to_dict
 from .ingest import IMAGE_EXTS, SCRIPT_EXTS, _is_page, natural_key
 from .plan import load_shots, save_shots
-from .render import TITLES, check_workflow, clip_path, final_clip, frame_path
+from .render import TITLES, check_workflow, clip_path, end_frame_path, final_clip, frame_path
 
 BOOK_EXTS = {".pdf", ".cbz", ".cbr"}
 THUMB_H = 280
@@ -34,6 +34,7 @@ WORKFLOW_INFO = {
     "outpaint": ("Extend to widescreen", "Outpaints each panel to 16:9. Needed when framing is set to Outpaint."),
     "restyle": ("Redraw in cartoon style", "Image-edit graph that repaints each frame in the movie's look."),
     "wan_flf": ("Bridge two panels", "Wan first/last-frame graph for motion that runs from one panel into the next."),
+    "reveal": ("Bring in a character from their reference", "Image-edit graph with two picture inputs. When a shot moves to a character who is not in the panel, it draws them from their reference picture as the shot's last frame. Also needs “Bridge two panels”."),
     "ltx": ("Spoken dialogue", "LTX image-to-video with audio, for shots where a character speaks."),
     "upscale": ("Upscale the clips", "Video upscaling graph. Clips are generated small, then enlarged by this before the movie is built."),
     "tts": ("Character voices", "Voice-cloning text-to-speech. Reads captions and thoughts aloud, and spoken lines when the Spoken dialogue graph cannot use voice clips itself."),
@@ -77,17 +78,36 @@ class App:
     def __init__(self, config_path: Path | None):
         self.config_path = Path(config_path) if config_path else Path("config.toml")
         self.job: Job | None = None
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        projects.ensure_project(self.config_path)
 
     # ------------------------------------------------------------ config
     def cfg(self) -> Config:
-        return load_config(self.config_path) if self.config_path.exists() else Config()
+        try:
+            return load_config(self.config_path)
+        except ValueError:  # the open project's folder was deleted or renamed by hand
+            with self.lock:
+                return projects.ensure_project(self.config_path)
 
     def update_config(self, changes: dict) -> Config:
+        if {"project", "projects_dir", *PROJECT_DIRS} & set(changes):
+            raise ApiError("Projects are switched with the project list, not in the settings.")
         with self.lock:
             cfg = apply_dict(self.cfg(), changes, "settings")
             save_config(cfg, self.config_path)
             return cfg
+
+    # ---------------------------------------------------------- projects
+    def change_project(self, action: str, name: str) -> None:
+        """Open, create or rename a project. Not while a job is writing into the open one."""
+        if self.job and self.job.running:
+            raise ApiError(f"'{self.job.name}' is still running. Stop it first or wait.", 409)
+        act = {"open": projects.select_project, "new": projects.create_project, "rename": projects.rename_project}.get(action)
+        if act is None:
+            raise ApiError("Not found.", 404)
+        with self.lock:
+            act(self.config_path, name)
+            self.job = None  # the log of the last job belongs to the project just left
 
     # ------------------------------------------------------------- state
     def state(self) -> dict:
@@ -107,11 +127,14 @@ class App:
             "files": files,
             "workflows": self.workflows(cfg),
             "voice_clips": {name: self._file_info(cfg, Path(clip)) for name, clip in cfg.voices.items()},
+            "reference_files": {name: self._file_info(cfg, Path(picture)) for name, picture in cfg.references.items()},
             "has_shots": cfg.shot_list_path.exists(),
             "movie": self._file_info(cfg, movie),
             "edl": self._file_info(cfg, movie.with_suffix(".edl")),
             "job": self.job_info(0, tail=True),
-            "project_dir": str(Path.cwd()),
+            "project": cfg.project,
+            "projects": projects.list_projects(cfg),
+            "project_dir": str(cfg.project_dir.resolve()),
         }
 
     def workflows(self, cfg: Config) -> list[dict]:
@@ -182,6 +205,42 @@ class App:
         self.update_config({"voices": {k: v for k, v in cfg.voices.items() if k != name}})
         path = Path(clip).resolve()
         if path.is_file() and path.is_relative_to(cfg.voices_dir.resolve()):
+            path.unlink()
+
+    def save_reference(self, name: str, look: str, filename: str, body: bytes) -> None:
+        """Store a character's reference picture (for one of their looks) and remember it in the settings."""
+        cfg = self.cfg()
+        name, look = refs.known(cfg, unquote(name)), unquote(look).strip()
+        ext = Path(unquote(filename)).suffix.lower()
+        if not name:
+            raise ApiError("Add the character under “Characters and voices” first.")
+        if "/" in look:
+            raise ApiError("A look's name cannot contain “/”.")
+        if ext not in refs.IMAGE_EXTS:
+            raise ApiError("Use a PNG, JPG or WebP picture for the reference.")
+        if not body:
+            raise ApiError("That file is empty.")
+        cfg.references_dir.mkdir(parents=True, exist_ok=True)
+        dest = cfg.references_dir / (refs.file_stem(name, look) + ext)
+        self._drop_reference_file(cfg, cfg.references.get(refs.key(name, look)))
+        tmp = dest.with_name(dest.name + ".uploading")
+        tmp.write_bytes(body)
+        tmp.replace(dest)
+        self.update_config({"references": {**cfg.references, refs.key(name, look): dest.as_posix()}})
+
+    def delete_reference(self, key: str, look_too: bool) -> None:
+        """Remove a reference picture; with look_too, the look itself as well."""
+        cfg = self.cfg()
+        changes = {"references": {k: v for k, v in cfg.references.items() if k != key}}
+        if look_too:
+            changes["looks"] = {k: v for k, v in cfg.looks.items() if k != key}
+        self.update_config(changes)
+        self._drop_reference_file(cfg, cfg.references.get(key))
+
+    @staticmethod
+    def _drop_reference_file(cfg: Config, picture: str | None) -> None:
+        path = Path(picture).resolve() if picture else None
+        if path and path.is_file() and path.is_relative_to(cfg.references_dir.resolve()):
             path.unlink()
 
     def save_workflow(self, key: str, body: bytes) -> list[str]:
@@ -289,6 +348,7 @@ class App:
                 "panel": self._file_info(cfg, panel),
                 "clean": self._file_info(cfg, cfg.clean_dir / f"{s['shot_id']}.png"),
                 "frame": self._file_info(cfg, frame_path(cfg, s)),
+                "end": self._file_info(cfg, end_frame_path(cfg, s)),
                 "clip": self._file_info(cfg, final_clip(cfg, s)),
                 "voice": self._file_info(cfg, line) if line else None,
                 **{kind: self._file_info(cfg, p) if (p := voice.voice_path(cfg, s, kind)) else None
@@ -343,7 +403,9 @@ class App:
         cfg.work_dir.mkdir(parents=True, exist_ok=True)
         panel_fixes_path(cfg).write_text(json.dumps(fixes, indent=2), encoding="utf-8")
 
-    def save_shots(self, shots) -> None:
+    def save_shots(self, shots, project: str | None = None) -> None:
+        if project is not None and project != self.cfg().project:
+            raise ApiError("Those shots belong to another project. Nothing was saved.", 409)
         if self.job and self.job.running and self.job.name in ("plan", "run"):
             raise ApiError("Shots are being written right now. Wait for planning to finish.", 409)
         if not isinstance(shots, list) or not all(isinstance(s, dict) and s.get("shot_id") for s in shots):
@@ -361,10 +423,8 @@ class App:
         with self.lock:
             if self.job and self.job.running:
                 raise ApiError(f"'{self.job.name}' is still running. Stop it first or wait.", 409)
-            argv = [sys.executable, "-u", "-m", "directorai"]
-            if self.config_path.exists():
-                argv += ["--config", str(self.config_path)]
-            argv.append(command)
+            argv = [sys.executable, "-u", "-m", "directorai", "--config", str(self.config_path),
+                    "--project", self.cfg().project, command]
             if command == "plan":
                 argv += ["--no-vlm"] * bool(options.get("no_vlm")) + ["--force"] * bool(options.get("force"))
             if command == "render" and options.get("frames_only"):
@@ -391,7 +451,7 @@ class App:
     def resolve_file(self, rel: str) -> Path:
         cfg = self.cfg()
         path = Path(unquote(rel)).resolve()
-        roots = [cfg.work_dir.resolve(), cfg.output_dir.resolve(), cfg.voices_dir.resolve()]
+        roots = [d.resolve() for d in (cfg.work_dir, cfg.output_dir, cfg.voices_dir, cfg.references_dir)]
         if not any(path.is_relative_to(r) for r in roots) or not path.is_file():
             raise ApiError("Not found.", 404)
         return path
@@ -499,7 +559,13 @@ def make_handler(app: App):
                 if path == "/api/voice":
                     app.save_voice(q.get("name", ""), q.get("file", ""), self._body(100 << 20))
                     return self._json({})
+                if path == "/api/reference":
+                    app.save_reference(q.get("name", ""), q.get("look", ""), q.get("file", ""), self._body(50 << 20))
+                    return self._json({})
                 data = json.loads(self._body() or b"{}")
+                if path == "/api/reference/delete":
+                    app.delete_reference(str(data.get("key", "")), bool(data.get("look_too")))
+                    return self._json({})
                 if path == "/api/config":
                     return self._json(to_dict(app.update_config(data)))
                 if path == "/api/input/delete":
@@ -512,13 +578,16 @@ def make_handler(app: App):
                     app.delete_voice(str(data.get("name", "")))
                     return self._json({})
                 if path == "/api/shots":
-                    app.save_shots(data.get("shots"))
+                    app.save_shots(data.get("shots"), data.get("project"))
                     return self._json({})
                 if path == "/api/panels":
                     app.save_page_panels(data.get("source"), data.get("boxes"))
                     return self._json({})
                 if path == "/api/job":
                     app.start_job(str(data.get("command", "")), data.get("options") or {})
+                    return self._json({})
+                if path.startswith("/api/project/"):
+                    app.change_project(path.rsplit("/", 1)[1], str(data.get("name", "")))
                     return self._json({})
                 if path == "/api/job/stop":
                     if app.job:
@@ -531,11 +600,17 @@ def make_handler(app: App):
                 if not self._local_only():
                     raise ApiError("Forbidden.", 403)
                 self._route(method)
+            except ConnectionError:
+                pass  # the browser closed the connection (a video was skipped or the page reloaded): nobody to answer
             except ApiError as e:
-                self._json({"error": str(e)}, e.status)
+                self._reply_error(str(e), e.status)
             except (ValueError, comfy.ComfyError, OSError) as e:
-                self._json({"error": str(e)}, 400)
-            except (BrokenPipeError, ConnectionResetError):
+                self._reply_error(str(e), 400)
+
+        def _reply_error(self, message: str, status: int) -> None:
+            try:
+                self._json({"error": message}, status)
+            except ConnectionError:
                 pass
 
         def do_GET(self):
@@ -559,11 +634,14 @@ def make_server(config_path: Path | None, port: int) -> ThreadingHTTPServer:
 def serve(config_path: Path | None, port: int = 8600, open_browser: bool = True) -> int:
     try:
         server = make_server(config_path, port)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     except OSError as e:
         print(f"error: cannot open port {port} ({e.strerror}). Try: directorai gui --port {port + 1}", file=sys.stderr)
         return 1
     url = f"http://127.0.0.1:{server.server_address[1]}/"
-    print(f"DirectorAI is running at {url}  (project folder: {Path.cwd()})\nPress Ctrl+C to quit.")
+    print(f"DirectorAI is running at {url}  (projects are kept in: {Path.cwd() / 'projects'})\nPress Ctrl+C to quit.")
     if open_browser:
         threading.Timer(0.5, webbrowser.open, args=(url,)).start()
     try:

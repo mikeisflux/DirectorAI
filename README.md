@@ -86,7 +86,7 @@ directorai gui
 ```
 
 This opens DirectorAI in your browser (it runs only on your own computer, at
-`http://127.0.0.1:8600`). Run it from the folder you want the project in. It
+`http://127.0.0.1:8600`). Run it from the folder you want your projects in. It
 walks through four steps:
 
 1. **Setup**: live status of FFmpeg, ComfyUI and Ollama; drag in your comic
@@ -101,9 +101,56 @@ walks through four steps:
 4. **Movie**: build the rough cut and play it.
 
 Progress and the full log are in the bar at the bottom, with a Stop button.
-Everything the app does is saved to the same `config.toml` and
-`work/shot_list.json` the commands below use, so you can mix the two freely.
-Saving settings from the app rewrites `config.toml` without its comments.
+Everything the app does is saved to the same files the commands below use, so
+you can mix the two freely. Saving settings from the app rewrites `config.toml`
+without its comments.
+
+### Character references
+
+Under **Setup > Character references** each character gets a reference picture
+(a turnaround sheet, or any clear full view), and a *look* for every other way
+they appear: a change of clothes, a costume, a disguise. A look has its own
+description and, if you have one, its own picture.
+
+On the **Shots** step each shot says which look a character has, and who
+**comes into view** without being in the panel (the camera pans to them, they
+walk in). The look's description is added to the prompt of every shot the
+character is in. The picture is used for characters who come into view: the
+`reveal.json` graph draws them from it as the shot's last frame, and the
+first/last-frame graph moves the camera there. Without those two graphs, and on
+spoken-dialogue (LTX) shots, they are only described in words, which a video
+model follows loosely. `render` says so in its log.
+
+### Projects
+
+Each comic is a project with a folder of its own. The **Project** list at the
+top left switches between them; **New** starts an empty one and **Rename**
+renames the open one.
+
+```
+config.toml              shared: ComfyUI, Ollama, the graphs, which project is open
+workflows/               the exported ComfyUI graphs, used by every project
+projects/
+  my_comic/
+    project.toml         this comic's settings: pages to skip, look, characters, voices
+    input/               the comic and its script
+    work/                01_pages, 02_panels, ... and shot_list.json
+    output/              rough_cut.mp4 and its edit list
+    voices/              the characters' voice clips
+    references/          the characters' reference pictures
+```
+
+A new project takes over the look (style, size, frame rate) of the one that was
+open and starts with no pages, characters or voices. A folder made before
+projects existed (with `input/`, `work/`, `output/` and `voices/` next to
+`config.toml`) is moved into a project of its own the first time the app
+starts; nothing is re-rendered. Project names use letters, numbers, `-` and `_`.
+
+On the command line, `directorai --project my_comic render` works on that
+project; without `--project` it is the one last opened in the app. Paths such
+as `work/shot_list.json` below are inside the project's folder. Without any
+project (no `project` in `config.toml`), the commands use `input/`, `work/` and
+`output/` in the current folder as before.
 
 ## Command line
 

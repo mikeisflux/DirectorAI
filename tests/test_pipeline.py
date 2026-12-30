@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 
 from directorai.cli import main
-from test_units import make_page
+from test_units import art, make_page
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 
@@ -360,7 +360,9 @@ def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch, capsys):
     by_shot = {w["1"]["inputs"]["image"]: w for w in sent}
     one, two = by_shot["directorai_shot_0001.png"], by_shot["directorai_shot_0002.png"]
     assert one["20"]["class_type"] == "ltx" and one["2"]["inputs"]["audio"] == "directorai_voice_Mara.flac"
-    assert one["10"]["inputs"]["text"].startswith("[VISUAL]: She turns. anime\n[SPEECH]: You came back.\n[SOUNDS]: ")
+    # the picture is told that she talks: without it the line is heard over a closed mouth
+    assert one["10"]["inputs"]["text"].startswith("[VISUAL]: She turns. Mara is talking the whole time: the mouth opens and closes naturally, "
+                                                  "lips and jaw moving in time with every word. anime\n[SPEECH]: You came back.\n[SOUNDS]: ")
     assert one["13"]["inputs"]["value"] == 4.0
     assert two["20"]["class_type"] == "ltx" and two["2"]["inputs"]["audio"] == "ref.mp3" and '"Who?"' in two["10"]["inputs"]["text"]
     assert by_shot["directorai_shot_0003.png"]["20"]["class_type"] == "wan"
@@ -540,3 +542,59 @@ def test_captions_without_a_voice_graph(tmp_path, servers, monkeypatch, capsys):
     assert ",narration,,0,0,0,,A long caption" in ass and ",thought,,0,0,0,,Hm." in ass
     assert 10.0 < duration("work/05_normalized/shot_0001.mp4") < 10.6     # 17 words ~7.3 s, pause, 2 s
     assert 0.9 < duration("work/05_normalized/shot_0002.mp4") < 1.1
+
+
+def test_character_references(tmp_path, servers, monkeypatch, capsys):
+    """A character who comes into view without being in the panel is drawn from their reference picture."""
+    addr, state = servers
+    state["fail_once"].clear()
+    state["replies"] = [{"workflow_type": "wan_i2v", "motion_prompt": "She looks up", "characters": ["Mara"],
+                         "reveals": ["dex", "Mara", "Nobody"], "duration_s": 4}]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    for d in ("input", "workflows", "references"):
+        (tmp_path / d).mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    cv2.imwrite("references/Dex__Armor.png", art(5))
+    cv2.imwrite("references/Mara.png", art(6))
+    (tmp_path / "workflows/wan_i2v.json").write_text(json.dumps(api_workflow("wan")))
+    config = (f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nreframe = "blur"\n'
+              '[characters]\nMara = "silver bob"\nDex = "tall, grey beard"\n'
+              '[looks]\n"Dex/Armor" = "dented steel armor"\n"Mara/Gown" = "red evening gown"\n'
+              '[references]\nMara = "references/Mara.png"\n"Dex/Armor" = "references/Dex__Armor.png"\n')
+    (tmp_path / "config.toml").write_text(config)
+    assert main(["plan"]) == 0
+    shots = json.loads((tmp_path / "work/shot_list.json").read_text())
+    # someone in the panel is not also "coming into view"; unknown names are dropped when rendering
+    assert shots[0]["characters"] == ["Mara"] and shots[0]["reveals"] == ["dex", "Nobody"]
+    shots[0]["looks"] = {"Dex": "armor", "Mara": "Gown"}
+    shots[1]["reveals"] = []
+    (tmp_path / "work/shot_list.json").write_text(json.dumps(shots))
+
+    # without the graphs the character is only described in words, and the log says why
+    assert main(["render", "--shots", "shot_0001", "shot_0002"]) == 0
+    out = capsys.readouterr().out
+    assert "using the prompt only" in out and "reveal.json is not present" in out and "shot_0001" in out
+    text = {w["1"]["inputs"]["image"]: w["10"]["inputs"]["text"] for w in state["prompts"].values()}
+    one = text["directorai_shot_0001.png"]
+    assert "Mara: silver bob. Mara is wearing: red evening gown." in one
+    assert "The camera then moves to bring Dex into view. Dex: tall, grey beard. Dex is wearing: dented steel armor." in one
+    assert "into view" not in text["directorai_shot_0002.png"]
+
+    # with them, the last frame is drawn from the reference of the look worn, and the camera moves to it
+    reveal = api_workflow("clean")
+    reveal["1"]["_meta"]["title"] = "INPUT_IMAGE"
+    reveal["2"] = {"class_type": "LoadImage", "inputs": {"image": ""}, "_meta": {"title": "CHARACTER_REF"}}
+    (tmp_path / "workflows/reveal.json").write_text(json.dumps(reveal))
+    (tmp_path / "workflows/wan_flf2v.json").write_text(json.dumps(api_workflow("flf")))
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0001", "--redo"]) == 0
+    draw, video = list(state["prompts"].values())
+    assert draw["1"]["inputs"]["image"] == "directorai_shot_0001.png" and draw["2"]["inputs"]["image"] == "directorai_ref_Dex__Armor.png"
+    assert "character sheet of Dex" in draw["10"]["inputs"]["text"] and "dented steel armor" in draw["10"]["inputs"]["text"]
+    assert video["20"]["class_type"] == "flf" and video["2"]["inputs"]["image"] == "directorai_shot_0001_end.png"
+    assert cv2.imread("work/03_frames/shot_0001_end.png").shape[:2] == (720, 1280)
+    # a shot nobody comes into still renders the plain way
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0002", "--redo"]) == 0
+    assert [w["20"]["class_type"] for w in state["prompts"].values()] == ["wan"]

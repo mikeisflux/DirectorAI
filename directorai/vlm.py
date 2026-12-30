@@ -26,6 +26,7 @@ Respond ONLY with a JSON object with exactly these keys:
   "thought": "A character's unspoken thought in this panel (thought bubble, or a line the script marks as thought). Empty string if there is none.",
   "thinker": "Name of the character whose thought it is, using ONLY a name from the known-characters list. Empty string if there is no thought or the thinker is not on the list.",
   "characters": ["names of the characters visible in this panel, using ONLY names from the known-characters list; empty list if none or no list is given"],
+  "reveals": ["names of known characters who are NOT visible in this panel, but whom the script has the shot move to or bring into view (for example 'pan to', 'reveal', 'turns to see'); use ONLY names from the known-characters list; usually an empty list"],
   "duration_s": seconds as a number between 3 and 8,
   "bridge_with_next": false
 }
@@ -95,6 +96,9 @@ def normalize_shot(data: dict, default_duration: float) -> dict:
     }
     chars = data.get("characters")
     out["characters"] = [str(c).strip() for c in chars if str(c).strip()] if isinstance(chars, list) else []
+    seen = {c.lower() for c in out["characters"]}
+    more = data.get("reveals")
+    out["reveals"] = [str(c).strip() for c in more if str(c).strip() and str(c).strip().lower() not in seen] if isinstance(more, list) else []
     if not motion or data.get("needs_review"):
         out["needs_review"] = True
         if data.get("review_reason"):

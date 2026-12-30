@@ -11,7 +11,7 @@ from . import comfy
 from .config import Config
 from .render import check_workflow
 
-WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "ltx", "tts", "upscale")
+WORKFLOW_KEYS = ("wan_i2v", "clean", "outpaint", "restyle", "wan_flf", "reveal", "ltx", "tts", "upscale")
 
 
 def required_workflows(cfg: Config) -> list[str]:
@@ -54,4 +54,6 @@ def run_checks(cfg: Config) -> list[dict]:
                "; ".join(errs) + (" (optional)" if optional_missing else ""), fatal=not optional_missing)
     for name, clip in cfg.voices.items():
         report(Path(clip).is_file(), f"voice clip for {name}", f"{clip} is missing", fatal=False)
+    for name, picture in cfg.references.items():
+        report(Path(picture).is_file(), f"reference picture for {name}", f"{picture} is missing", fatal=False)
     return results

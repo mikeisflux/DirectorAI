@@ -4,6 +4,7 @@ __pycache__/
 /input/
 /work/
 /output/
+/projects/
 /config.toml
 /workflows/*.json
 /voices/

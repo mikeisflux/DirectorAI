@@ -6,6 +6,13 @@ ollama_url   = "http://127.0.0.1:11434"
 # adult pages, swap in an uncensored vision model you trust.
 ollama_model = "qwen2.5vl:7b"
 
+# Projects made in the app live in projects/<name>/, each with its own input/, work/,
+# output/, voices/ and a project.toml holding that comic's settings (everything below
+# except the connections, the graphs and the wan_/ltx_ numbers). `project` is the open one.
+# With a project open, the four folders below are ignored: they are inside the project.
+projects_dir = "projects"
+project      = ""
+
 input_dir     = "input"      # comic pages / archives + script (.docx / .txt / .md)
 work_dir      = "work"
 output_dir    = "output"
@@ -55,6 +62,10 @@ wan_fps = 16
 wan_frame_step = 4
 ltx_fps = 24
 ltx_frame_step = 8
+# How much of a character's voice clip the spoken-dialogue graph gets as its voice reference.
+# The LTX ID-LoRA was trained on about 5 seconds; a longer reference makes it mumble extra words.
+# 0 sends the whole clip.
+ltx_voice_seconds = 5.0
 
 comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 

@@ -13,8 +13,22 @@ DEFAULT_WORKFLOWS = {
     "wan_flf": "wan_flf2v.json",
     "ltx": "ltx_dialogue.json",
     "tts": "tts.json",
+    "reveal": "reveal.json",
     "upscale": "upscale.json",
 }
+# Settings every project shares: where the tools are and which graphs to use. They live in
+# config.toml. Everything else belongs to one comic and lives in that project's own file.
+SHARED_KEYS = frozenset({
+    "comfy_server", "ollama_url", "ollama_model", "comfy_timeout", "projects_dir", "project",
+    "workflows_dir", "workflows", "min_panel_area", "panel_detector",
+    "wan_fps", "wan_frame_step", "ltx_fps", "ltx_frame_step", "ltx_voice_seconds",
+})
+# Folders a project owns. With a project open they are always inside its folder.
+PROJECT_DIRS = {"input_dir": "input", "work_dir": "work", "output_dir": "output", "voices_dir": "voices",
+                "references_dir": "references"}
+# settings that are tables of name = "text"
+TABLES = ("characters", "voices", "looks", "references")
+PROJECT_FILE = "project.toml"
 
 
 @dataclass
@@ -23,11 +37,17 @@ class Config:
     ollama_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5vl:7b"
 
+    # One folder per comic under projects_dir, each with its own input/, work/, output/ and voices/.
+    # `project` names the open one; empty means the old single-project layout in this folder.
+    projects_dir: Path = Path("projects")
+    project: str = ""
+
     input_dir: Path = Path("input")
     work_dir: Path = Path("work")
     output_dir: Path = Path("output")
     workflows_dir: Path = Path("workflows")
     voices_dir: Path = Path("voices")
+    references_dir: Path = Path("references")
 
     width: int = 1280
     height: int = 720
@@ -72,6 +92,10 @@ class Config:
     characters: dict[str, str] = field(default_factory=dict)
     # name -> voice clip (audio file); every line that character speaks is read in this voice
     voices: dict[str, str] = field(default_factory=dict)
+    # "Character/Look" -> what is different about that look (another outfit, a costume, ...)
+    looks: dict[str, str] = field(default_factory=dict)
+    # "Character" or "Character/Look" -> reference picture (turnaround sheet) of that look
+    references: dict[str, str] = field(default_factory=dict)
     # whose voice clip reads captions / narration boxes (a name from [voices])
     narrator: str = "Narrator"
     # captions and thoughts as on-screen text: "auto" = only where there is no voice for them,
@@ -82,6 +106,10 @@ class Config:
     wan_frame_step: int = 4
     ltx_fps: int = 24
     ltx_frame_step: int = 8
+    # How much of a character's voice clip the dialogue graph is given as its voice reference. The
+    # LTX ID-LoRA was trained on about 5 seconds: a longer reference makes it mumble extra words.
+    # 0 sends the whole clip.
+    ltx_voice_seconds: float = 5.0
 
     comfy_timeout: int = 3600
     workflows: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_WORKFLOWS))
@@ -123,6 +151,10 @@ class Config:
     def shot_list_path(self) -> Path:
         return self.work_dir / "shot_list.json"
 
+    @property
+    def project_dir(self) -> Path | None:
+        return self.projects_dir / self.project if self.project else None
+
     def workflow_path(self, key: str) -> Path:
         return self.workflows_dir / self.workflows[key]
 
@@ -156,14 +188,11 @@ def apply_dict(cfg: Config, data: dict, where: str = "config") -> Config:
             if unknown:
                 raise ValueError(f"Unknown workflow key(s) {sorted(unknown)} in {where}")
             cfg.workflows.update(value)
-        elif key == "characters":
+        elif key in TABLES:
             if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
-                raise ValueError(f"[characters] in {where}: each entry must be name = \"description\"")
-            cfg.characters = dict(value)
-        elif key == "voices":
-            if not isinstance(value, dict) or not all(isinstance(v, str) for v in value.values()):
-                raise ValueError(f"[voices] in {where}: each entry must be name = \"path to an audio file\"")
-            cfg.voices = dict(value)
+                what = "path to a file" if key in ("voices", "references") else "description"
+                raise ValueError(f"[{key}] in {where}: each entry must be name = \"{what}\"")
+            setattr(cfg, key, dict(value))
         elif key.endswith("_dir"):
             setattr(cfg, key, Path(value))
         else:
@@ -176,13 +205,32 @@ def apply_dict(cfg: Config, data: dict, where: str = "config") -> Config:
     return cfg
 
 
-def load_config(path: Path | None) -> Config:
-    """Load config.toml (if present) over the defaults."""
+def load_config(path: Path | None, project: str | None = None) -> Config:
+    """Load config.toml (if present) over the defaults, then the open project's own settings.
+
+    `project` picks a project other than the one config.toml names."""
     if path is None:
         path = Path("config.toml")
-        if not path.exists():
-            return Config()
-    return apply_dict(Config(), tomllib.loads(Path(path).read_text(encoding="utf-8")), str(path))
+    cfg = Config()
+    if Path(path).exists():
+        apply_dict(cfg, tomllib.loads(Path(path).read_text(encoding="utf-8")), str(path))
+    if project is not None:
+        cfg.project = project
+    return open_project(cfg) if cfg.project else cfg
+
+
+def open_project(cfg: Config) -> Config:
+    """Point cfg at its project's folders and lay that project's settings over it."""
+    pdir = cfg.project_dir
+    if not pdir.is_dir():
+        raise ValueError(f"There is no project named {cfg.project!r} in {cfg.projects_dir}/")
+    file = pdir / PROJECT_FILE
+    if file.exists():
+        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        apply_dict(cfg, {k: v for k, v in data.items() if k not in SHARED_KEYS and k not in PROJECT_DIRS}, str(file))
+    for key, sub in PROJECT_DIRS.items():
+        setattr(cfg, key, pdir / sub)
+    return cfg
 
 
 def to_dict(cfg: Config) -> dict:
@@ -203,9 +251,10 @@ def _toml_value(value) -> str:
     return json.dumps(str(value), ensure_ascii=False)  # a JSON string is a valid TOML basic string
 
 
-def dumps_toml(cfg: Config) -> str:
-    data = to_dict(cfg)
-    tables = {k: data.pop(k) for k in ("characters", "voices", "workflows")}
+def dumps_toml(cfg: Config, keys=None) -> str:
+    """cfg as TOML; `keys` keeps only those settings."""
+    data = {k: v for k, v in to_dict(cfg).items() if keys is None or k in keys}
+    tables = {k: data.pop(k) for k in (*TABLES, "workflows") if k in data}
     lines = ["# DirectorAI settings. Saved by the app; see config.example.toml for what each key means.", ""]
     lines += [f"{key} = {_toml_value(value)}" for key, value in data.items()]
     for name, table in tables.items():
@@ -213,10 +262,20 @@ def dumps_toml(cfg: Config) -> str:
     return "\n".join(lines) + "\n"
 
 
-def save_config(cfg: Config, path: Path) -> None:
-    cfg.validate()
-    text = dumps_toml(cfg)
+def _write(path: Path, text: str) -> None:
     tomllib.loads(text)  # never write a file we could not read back
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)
+
+
+def save_config(cfg: Config, path: Path) -> None:
+    """Write the settings. With a project open, its own settings go to its project.toml and
+    config.toml keeps only what every project shares."""
+    cfg.validate()
+    if not cfg.project:
+        _write(path, dumps_toml(cfg))
+        return
+    everything = {f.name for f in fields(Config)}
+    _write(cfg.project_dir / PROJECT_FILE, dumps_toml(cfg, everything - SHARED_KEYS - set(PROJECT_DIRS)))
+    _write(path, dumps_toml(cfg, SHARED_KEYS))

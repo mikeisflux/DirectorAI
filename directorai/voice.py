@@ -153,15 +153,46 @@ def seconds(path: Path) -> float | None:
         return None
 
 
-def upload_sample(cfg: Config, client: comfy.ComfyClient, name: str, uploaded: dict[str, str]) -> str:
-    """Put a character's voice clip on the ComfyUI side (once per run) and return its name there."""
+def upload_sample(cfg: Config, client: comfy.ComfyClient, name: str, uploaded: dict[str, str], excerpt: bool = False) -> str:
+    """Put a character's voice clip on the ComfyUI side (once per run) and return its name there.
+
+    excerpt: send only the short opening piece a dialogue graph wants as its voice reference."""
     sample = Path(cfg.voices[name])
     if not sample.is_file():
         raise comfy.ComfyError(f"the voice clip for {name} is missing: {sample}")
-    if name not in uploaded:
-        slug = re.sub(r"[^A-Za-z0-9_-]", "_", name)
-        uploaded[name] = client.upload_file(sample, f"directorai_voice_{slug}{sample.suffix.lower()}")
-    return uploaded[name]
+    slug = re.sub(r"[^A-Za-z0-9_-]", "_", name)
+    short = reference_excerpt(cfg, sample, slug) if excerpt else sample
+    key = name if short == sample else f"{name}\0excerpt"
+    if key not in uploaded:
+        tag = "" if short == sample else "_ref"
+        uploaded[key] = client.upload_file(short, f"directorai_voice_{slug}{tag}{short.suffix.lower()}")
+    return uploaded[key]
+
+
+def reference_excerpt(cfg: Config, sample: Path, slug: str) -> Path:
+    """The first cfg.ltx_voice_seconds of speech in a voice clip, as a file of its own (kept between runs).
+
+    Returns the clip itself when it is already short enough, or when it cannot be cut."""
+    want = float(cfg.ltx_voice_seconds)
+    have = seconds(sample)
+    if want <= 0 or have is None or have <= want + 0.5:
+        return sample
+    dest = cfg.voice_dir / f"_ref_{slug}.flac"
+    if dest.is_file() and dest.stat().st_mtime >= sample.stat().st_mtime and abs((seconds(dest) or 0) - want) < 0.3:
+        return dest
+    cfg.voice_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.stem + ".tmp.flac")
+    try:  # skip any silence before the first word, then keep `want` seconds
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(sample), "-vn",
+                        "-af", "silenceremove=start_periods=1:start_threshold=-45dB", "-t", f"{want:.2f}", str(tmp)],
+                       check=True, capture_output=True)
+        if (seconds(tmp) or 0) < min(want, 2.0):
+            raise OSError("the cut came out empty")
+        tmp.replace(dest)
+    except (OSError, subprocess.CalledProcessError):
+        tmp.unlink(missing_ok=True)
+        return sample
+    return dest
 
 
 def make_voice(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, uploaded: dict[str, str],
