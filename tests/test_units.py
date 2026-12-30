@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import zipfile
 
 import cv2
@@ -302,3 +303,30 @@ def test_vision_panel_detection_splits_merged_rows(monkeypatch):
     def down(*a, **k): raise panels.requests.ConnectionError()
     monkeypatch.setattr(panels.requests, "post", down)
     assert panels.detect_panels_vlm(page, "http://x", "m") is None
+
+
+def test_hand_drawn_boxes_and_renumbered_shots_keep_their_files(tmp_path):
+    from directorai.config import Config
+    from directorai.panels import slice_page
+    from directorai.plan import _carry_files
+
+    page = tmp_path / "page.png"
+    cv2.imwrite(str(page), np.random.default_rng(1).integers(0, 255, (900, 600, 3), dtype=np.uint8))
+    recs = slice_page(page, 1, tmp_path / "panels", boxes=[(300, 0, 300, 900), (0, 0, 300, 900)])
+    assert [r["box"] for r in recs] == [[0, 0, 300, 900], [300, 0, 300, 900]]       # as drawn, in reading order
+    first = Path(recs[0]["panel_path"])
+    stamp = first.stat().st_mtime_ns
+    slice_page(page, 1, tmp_path / "panels", boxes=[(0, 0, 300, 900), (300, 0, 300, 450), (300, 450, 300, 450)])
+    assert first.stat().st_mtime_ns == stamp                                         # unchanged picture: file left alone
+
+    cfg = Config(work_dir=tmp_path / "work")
+    for d in (cfg.clean_dir, cfg.frames_dir):
+        d.mkdir(parents=True)
+    for sid in ("shot_0001", "shot_0002", "shot_0003"):
+        (cfg.clean_dir / f"{sid}.png").write_text(sid)
+        (cfg.frames_dir / f"{sid}.png").write_text(sid)
+    # shot 2 was split in two, so old shot 3 is now shot 4
+    _carry_files(cfg, {"shot_0001": "shot_0001", "shot_0003": "shot_0004"},
+                 {"shot_0001", "shot_0002", "shot_0003", "shot_0004"})
+    assert sorted(p.name for p in cfg.clean_dir.iterdir()) == ["shot_0001.png", "shot_0004.png"]
+    assert (cfg.frames_dir / "shot_0004.png").read_text() == "shot_0003"

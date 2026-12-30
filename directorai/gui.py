@@ -287,11 +287,59 @@ class App:
             line = voice.voice_path(cfg, s)
             media[s["shot_id"]] = {
                 "panel": self._file_info(cfg, panel),
+                "clean": self._file_info(cfg, cfg.clean_dir / f"{s['shot_id']}.png"),
                 "frame": self._file_info(cfg, frame_path(cfg, s)),
                 "clip": self._file_info(cfg, final_clip(cfg, s)),
                 "voice": self._file_info(cfg, line) if line else None,
             }
         return {"shots": shots, "media": media}
+
+    def page_panels(self, source: str) -> dict:
+        """The page a shot was cut from, with the boxes its panels were cut at."""
+        cfg = self.cfg()
+        from .ingest import load_page_meta
+        from .plan import load_panel_fixes
+
+        try:
+            meta = next(m for m in load_page_meta(cfg.pages_dir) if m["source"] == source)
+        except (OSError, ValueError, StopIteration):
+            raise ApiError("That page is not in the project any more. Run 'Find panels' again.")
+        page = cfg.pages_dir / meta["file"]
+        img = cv2.imread(str(page))
+        if img is None:
+            raise ApiError("Cannot read the page picture.")
+        shots = load_shots(cfg.shot_list_path) if cfg.shot_list_path.exists() else []
+        return {"source": source, "image": self._file_info(cfg, page), "width": img.shape[1], "height": img.shape[0],
+                "boxes": [s["box"] for s in shots if s.get("source") == source and s.get("box")],
+                "by_hand": bool(load_panel_fixes(cfg).get(source))}
+
+    def save_page_panels(self, source: str, boxes) -> None:
+        """Remember hand-drawn boxes for a page (an empty list goes back to automatic). Planning applies them."""
+        cfg = self.cfg()
+        from .plan import load_panel_fixes, panel_fixes_path
+
+        if not isinstance(source, str) or not source or not isinstance(boxes, list):
+            raise ApiError("Bad panel boxes.")
+        try:
+            clean = [[int(round(float(v))) for v in b] for b in boxes]
+        except (TypeError, ValueError):
+            raise ApiError("Bad panel boxes.")
+        if any(len(b) != 4 or b[2] < 5 or b[3] < 5 for b in clean):
+            raise ApiError("Each panel needs a box with some size.")
+        fixes = load_panel_fixes(cfg)
+        if clean:
+            fixes[source] = clean
+        else:
+            fixes.pop(source, None)
+            # forget how the page was cut, so planning detects it again
+            if cfg.shot_list_path.exists():
+                shots = load_shots(cfg.shot_list_path)
+                for s in shots:
+                    if s.get("source") == source:
+                        s.pop("box", None)
+                save_shots(cfg.shot_list_path, shots)
+        cfg.work_dir.mkdir(parents=True, exist_ok=True)
+        panel_fixes_path(cfg).write_text(json.dumps(fixes, indent=2), encoding="utf-8")
 
     def save_shots(self, shots) -> None:
         if self.job and self.job.running and self.job.name in ("plan", "run"):
@@ -317,6 +365,10 @@ class App:
             argv.append(command)
             if command == "plan":
                 argv += ["--no-vlm"] * bool(options.get("no_vlm")) + ["--force"] * bool(options.get("force"))
+            if command == "render" and options.get("frames_only"):
+                argv.append("--frames-only")
+            elif command == "render" and options.get("clean_only"):
+                argv.append("--clean-only")
             if command == "render" and options.get("shots"):
                 ids = [str(s) for s in options["shots"]]
                 if not all(re.fullmatch(r"[\w.-]+", s) for s in ids):
@@ -434,6 +486,8 @@ def make_handler(app: App):
                     return self._json(app.shots())
                 if path == "/api/job":
                     return self._json(app.job_info(int(q.get("since", 0))))
+                if path == "/api/panels":
+                    return self._json(app.page_panels(q.get("source", "")))
             elif method == "POST":
                 if path == "/api/upload":
                     name = app.save_upload(q.get("name", ""), self.rfile, int(self.headers.get("Content-Length") or 0))
@@ -457,6 +511,9 @@ def make_handler(app: App):
                     return self._json({})
                 if path == "/api/shots":
                     app.save_shots(data.get("shots"))
+                    return self._json({})
+                if path == "/api/panels":
+                    app.save_page_panels(data.get("source"), data.get("boxes"))
                     return self._json({})
                 if path == "/api/job":
                     app.start_job(str(data.get("command", "")), data.get("options") or {})

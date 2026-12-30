@@ -38,6 +38,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--no-detect-spreads", action="store_true", help="do not auto-join facing pages whose art runs across the fold")
 
     p = sub.add_parser("render", help="render frames and clips for every shot that has none yet")
+    p.add_argument("--clean-only", action="store_true", help="only remove the word bubbles from the panels; render nothing")
+    p.add_argument("--frames-only", action="store_true", help="remove the word bubbles and make the 16:9 frames; render no video")
     p.add_argument("--shots", nargs="+", metavar="SHOT_ID", help="only these shots, e.g. shot_0007")
     p.add_argument("--redo", action="store_true", help="with --shots: delete their existing frames, clips and voice lines first")
 
@@ -63,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
 
         from .assemble import run_assemble
         from .plan import run_plan
-        from .render import clip_path, frame_path, run_render, upscaled_path
+        from .render import clip_path, frame_path, run_clean, run_render, upscaled_path
         from .voice import forget
 
         if args.command == "plan":
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
                     clip_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     upscaled_path(cfg, {"shot_id": sid}).unlink(missing_ok=True)
                     forget(cfg, sid)
+            if args.clean_only or args.frames_only:
+                return 1 if run_clean(cfg, only, frames=args.frames_only) else 0
             return 1 if run_render(cfg, only) else 0
         elif args.command == "assemble":
             run_assemble(cfg, args.name)

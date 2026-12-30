@@ -28,6 +28,51 @@ def save_shots(path: Path, shots: list[dict]) -> None:
     tmp.replace(path)
 
 
+def panel_fixes_path(cfg: Config) -> Path:
+    """Panel boxes drawn by hand in the app: {page source: [[x, y, w, h], ...]}."""
+    return cfg.work_dir / "panel_fixes.json"
+
+
+def load_panel_fixes(cfg: Config) -> dict[str, list[list[int]]]:
+    try:
+        data = json.loads(panel_fixes_path(cfg).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _carry_files(cfg: Config, kept: dict[str, str], ids: set[str]) -> None:
+    """Shots are numbered in order, so adding or removing a panel renumbers the ones after it.
+
+    kept maps old shot id -> new shot id for shots whose picture did not change: their cleaned panel,
+    frame and clips follow them. Everything else made for the ids in play belonged to another picture
+    and is deleted.
+    """
+    from .render import clip_path, frame_path, upscaled_path
+    from .voice import forget
+
+    def files(sid: str) -> list[Path]:
+        shot = {"shot_id": sid}
+        return [cfg.clean_dir / f"{sid}.png", frame_path(cfg, shot), clip_path(cfg, shot), upscaled_path(cfg, shot)]
+
+    staged: list[tuple[Path, Path]] = []
+    for old, new in kept.items():
+        if old == new:
+            continue
+        for src, dst in zip(files(old), files(new)):
+            if src.exists():
+                tmp = src.with_name(src.name + ".moving")
+                src.replace(tmp)
+                staged.append((tmp, dst))
+    for sid in ids:
+        if kept.get(sid) != sid:
+            for f in files(sid):
+                f.unlink(missing_ok=True)
+            forget(cfg, sid)
+    for tmp, dst in staged:
+        tmp.replace(dst)
+
+
 def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[dict]:
     pages = extract_pages(cfg.input_dir, cfg.pages_dir, cfg.skip_front_pages, cfg.skip_back_pages,
                           cfg.skip_pages, cfg.spread_pages, cfg.detect_spreads)
@@ -38,29 +83,45 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
           + (f"{len(script.script)} chars, {'PAGE headings found' if script.has_page_headings else 'no PAGE headings, aligning by position'}"
              if script.script else "none found"))
 
-    for old in cfg.panels_dir.glob("p*_panel*.png") if cfg.panels_dir.exists() else []:
-        old.unlink()
+    # Keep hand edits: reuse existing entries for panels we already directed.
+    previous: dict[str, dict] = {}
+    old_shots: list[dict] = []
+    if cfg.shot_list_path.exists():
+        try:
+            old_shots = load_shots(cfg.shot_list_path)
+        except (ValueError, KeyError, json.JSONDecodeError):
+            old_shots = []
+    if not force:
+        # keyed by source too: skipping pages or joining spreads renumbers the panel files
+        # ...and by the crop itself: a panel cut differently is a different picture
+        previous = {(s["panel_path"], s.get("source"), tuple(s.get("box") or ())): s for s in old_shots}
+
+    # Where the panels are: drawn by hand in the app, else as cut last time, else detected now.
+    fixes = load_panel_fixes(cfg)
+    known: dict[str, list] = {}
+    if not force:
+        for s in old_shots:
+            if s.get("box"):
+                known.setdefault(s.get("source"), []).append(tuple(s["box"]))
+    before = set(cfg.panels_dir.glob("p*_panel*.png")) if cfg.panels_dir.exists() else set()
     records: list[dict] = []
     for page_no, (page, meta) in enumerate(zip(pages, load_page_meta(cfg.pages_dir)), start=1):
         # a spread is two pages of area, so a panel is a smaller fraction of it
         min_area = cfg.min_panel_area / 2 if meta["spread"] else cfg.min_panel_area
+        boxes = [tuple(b) for b in fixes.get(meta["source"]) or []] or known.get(meta["source"])
         records += slice_page(page, page_no, cfg.panels_dir, min_area, cfg.reading_order == "rtl",
                               extra={"source": meta["source"], "script_pages": meta["script_pages"]},
-                              vision=(cfg.ollama_url, cfg.ollama_model) if use_vlm and cfg.panel_detector == "vision" else None)
-    print(f"[panels] {len(records)} panels. Check the numbered overlays in {cfg.panels_dir / '_debug'}/")
-
-    # Keep hand edits: reuse existing entries for panels we already directed.
-    previous: dict[str, dict] = {}
-    if cfg.shot_list_path.exists() and not force:
-        try:
-            # keyed by source too: skipping pages or joining spreads renumbers the panel files
-            # ...and by the crop itself: a panel cut differently is a different picture
-            previous = {(s["panel_path"], s.get("source"), tuple(s.get("box") or ())): s
-                        for s in load_shots(cfg.shot_list_path)}
-        except (ValueError, KeyError, json.JSONDecodeError):
-            previous = {}
+                              vision=(cfg.ollama_url, cfg.ollama_model) if use_vlm and cfg.panel_detector == "vision" else None,
+                              boxes=boxes)
+    current = {Path(r["panel_path"]).resolve() for r in records}
+    for stale in before:
+        if stale.resolve() not in current:
+            stale.unlink()
+    print(f"[panels] {len(records)} panels ({sum(1 for m in load_page_meta(cfg.pages_dir) if fixes.get(m['source']))} page(s) cut by hand). "
+          f"Check the numbered overlays in {cfg.panels_dir / '_debug'}/")
 
     shots: list[dict] = []
+    kept_ids: dict[str, str] = {}
     used_on_page: list[str] = []
     vlm_down = not use_vlm
     for i, rec in enumerate(records):
@@ -70,6 +131,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
         old = previous.get((rec["panel_path"], rec["source"], tuple(rec["box"])))
         if old and not old.get("needs_review"):
             shot = {**old, **rec, "shot_id": shot_id}
+            kept_ids[old["shot_id"]] = shot_id
             print(f"  {shot_id}  kept from existing shot list")
         else:
             if vlm_down:
@@ -109,6 +171,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
 
     if shots:
         shots[-1]["bridge_with_next"] = False
+    _carry_files(cfg, kept_ids, {s["shot_id"] for s in old_shots} | {s["shot_id"] for s in shots})
     save_shots(cfg.shot_list_path, shots)
     n_review = sum(1 for s in shots if s.get("needs_review"))
     est = sum(s["duration_s"] for s in shots)

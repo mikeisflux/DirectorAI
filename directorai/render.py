@@ -200,6 +200,46 @@ def _upscale_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: 
     client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), upscaled_path(cfg, shot))
 
 
+def run_clean(cfg: Config, only: set[str] | None = None, frames: bool = False) -> int:
+    """Remove the lettering from every panel that has no cleaned copy yet, without rendering any video.
+
+    With frames=True the 16:9 frames are made too. render does both by itself; this is for looking
+    at the pictures first. Returns the number of failures.
+    """
+    shots = [s for s in load_shots(cfg.shot_list_path) if not only or s["shot_id"] in only]
+    has_clean = cfg.workflow_path("clean").exists()
+    if not has_clean and not frames:
+        raise RuntimeError(f"{cfg.workflow_path('clean')} is missing: add the 'Remove word bubbles' graph first.")
+    problems = check_workflow(cfg, "clean") if has_clean else []
+    if frames and cfg.reframe == "outpaint":
+        problems += check_workflow(cfg, "outpaint")
+    if problems:
+        raise RuntimeError("Workflow problems:\n  " + "\n  ".join(problems))
+    template = comfy.load_workflow(cfg.workflow_path("clean")) if has_clean else None
+    outpaint = comfy.load_workflow(cfg.workflow_path("outpaint")) if frames and cfg.reframe == "outpaint" else None
+    cfg.clean_dir.mkdir(parents=True, exist_ok=True)
+    cfg.frames_dir.mkdir(parents=True, exist_ok=True)
+    client = comfy.ComfyClient(cfg.comfy_server, cfg.comfy_timeout)
+    try:
+        client.ping()
+    except Exception as e:
+        raise RuntimeError(f"Cannot reach ComfyUI at {cfg.comfy_server}. Is it running? ({e.__class__.__name__})") from e
+    failed = 0
+    for i, s in enumerate(shots, start=1):
+        print(f"[{'frame' if frames else 'clean'} {i}/{len(shots)}] {s['shot_id']}")
+        try:
+            if not frames:
+                _clean_panel(cfg, client, template, s)
+            elif not frame_path(cfg, s).exists():
+                _make_frame(cfg, client, outpaint, s, template)
+        except (comfy.ComfyError, ValueError, OSError) as e:
+            failed += 1
+            print(f"  ! {e}")
+    print(f"[{'frame' if frames else 'clean'}] done, {failed} failed. Cleaned panels are in {cfg.clean_dir}/"
+          + (f", 16:9 frames in {cfg.frames_dir}/" if frames else ""))
+    return failed
+
+
 def run_render(cfg: Config, only: set[str] | None = None) -> int:
     """Render every missing frame and clip. Returns the number of failed shots."""
     shots = load_shots(cfg.shot_list_path)

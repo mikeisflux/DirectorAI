@@ -162,20 +162,29 @@ def slice_page(
     rtl: bool = False,
     extra: dict | None = None,
     vision: tuple[str, str] | None = None,
+    boxes: list[Box] | None = None,
 ) -> list[dict]:
     """Crop one page into panel PNGs. Returns one record per panel, in reading order.
 
     vision is (ollama_url, model): panels are then found by the vision model, and the
-    gutter-based detector is only used when that fails.
+    gutter-based detector is only used when that fails. boxes, when given, are used as they
+    are (drawn by hand, or kept from an earlier run) and nothing is detected.
+    A panel file whose picture did not change is not rewritten, so work made from it stays valid.
     """
     img = cv2.imread(str(page_path), cv2.IMREAD_COLOR)
     if img is None:
         print(f"  ! could not read {page_path.name}, skipping")
         return []
-    found = detect_panels_vlm(img, vision[0], vision[1], min_area) if vision else None
-    if vision and found is None:
-        print(f"  ! {page_path.name}: vision model gave no panels, using gutter detection")
-    boxes = sort_reading_order(found or detect_panels(img, min_area), rtl=rtl)
+    if boxes:
+        ph, pw = img.shape[:2]
+        boxes = [(max(0, x), max(0, y), min(pw - max(0, x), bw), min(ph - max(0, y), bh)) for x, y, bw, bh in boxes]
+        boxes = [b for b in boxes if b[2] > 4 and b[3] > 4]
+    if not boxes:
+        found = detect_panels_vlm(img, vision[0], vision[1], min_area) if vision else None
+        if vision and found is None:
+            print(f"  ! {page_path.name}: vision model gave no panels, using gutter detection")
+        boxes = found or detect_panels(img, min_area)
+    boxes = sort_reading_order(boxes, rtl=rtl)
 
     panels_dir.mkdir(parents=True, exist_ok=True)
     debug_dir = panels_dir / "_debug"
@@ -185,7 +194,9 @@ def slice_page(
     records = []
     for i, (x, y, bw, bh) in enumerate(boxes, start=1):
         out = panels_dir / f"p{page_no:04d}_panel{i:02d}.png"
-        cv2.imwrite(str(out), img[y : y + bh, x : x + bw])
+        data = cv2.imencode(".png", img[y : y + bh, x : x + bw])[1].tobytes()
+        if not out.exists() or out.read_bytes() != data:
+            out.write_bytes(data)
         cv2.rectangle(debug, (x, y), (x + bw, y + bh), (0, 0, 255), max(2, img.shape[1] // 300))
         cv2.putText(debug, str(i), (x + 12, y + 12 + img.shape[1] // 25), cv2.FONT_HERSHEY_SIMPLEX,
                     img.shape[1] / 600, (0, 0, 255), max(2, img.shape[1] // 300))
