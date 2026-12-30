@@ -1,8 +1,9 @@
-"""Stage 3: conform every clip to one format, concatenate, write an EDL."""
+"""Stage 3: conform every clip to one format, lay in voices and on-screen text, concatenate, write an EDL and subtitles."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -13,8 +14,8 @@ from .plan import load_shots
 from .render import clip_path, final_clip
 
 
-def _run(cmd: list[str]) -> None:
-    proc = subprocess.run(cmd, capture_output=True, text=True)
+def _run(cmd: list[str], cwd: Path | None = None) -> None:
+    proc = subprocess.run(cmd, capture_output=True, text=True, cwd=cwd)
     if proc.returncode != 0:
         tail = "\n".join(proc.stderr.strip().splitlines()[-6:])
         raise RuntimeError(f"{cmd[0]} failed:\n{tail}")
@@ -38,36 +39,114 @@ def probe(path: Path) -> dict:
     }
 
 
-def normalize_clip(src: Path, dest: Path, cfg: Config, line: Path | None = None, sound: Path | None = None) -> None:
-    """Re-encode to the movie's size/fps with a stereo 48 kHz track (silent if the clip has none).
+def _ass_time(t: float) -> str:
+    cs = max(0, round(t * 100))
+    return f"{cs // 360000}:{cs // 6000 % 60:02d}:{cs // 100 % 60:02d}.{cs % 100:02d}"
+
+
+def write_ass(segments: list[dict], cfg: Config, dest: Path) -> None:
+    """On-screen text for one shot: captions in a box along the bottom, thoughts in italics above them."""
+    size = max(18, cfg.height // 19)
+    margin = cfg.width // 12
+    head = f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {cfg.width}
+PlayResY: {cfg.height}
+WrapStyle: 0
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: narration,Arial,{size},&H00FFFFFF,&H00FFFFFF,&HA0000000,&HA0000000,0,0,0,0,100,100,0,0,3,{size // 3},0,2,{margin},{margin},{cfg.height // 16},1
+Style: thought,Arial,{size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,0,1,0,0,100,100,0,0,1,{max(2, size // 12)},1,2,{margin},{margin},{cfg.height // 16},1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+"""
+    events = []
+    for seg in segments:
+        text = " ".join(seg["text"].split()).replace("{", "(").replace("}", ")").replace("\\", "/")
+        events.append(f"Dialogue: 0,{_ass_time(seg['start'])},{_ass_time(seg['end'])},{seg['kind']},,0,0,0,,{text}")
+    dest.write_text(head + "\n".join(events) + "\n", encoding="utf-8")
+
+
+def normalize_clip(src: Path, dest: Path, cfg: Config, line: Path | None = None, sound: Path | None = None,
+                   heard: dict | None = None) -> None:
+    """Re-encode to the movie's size/fps with a stereo 48 kHz track (silent if there is nothing to hear).
 
     With `line` (a character's spoken line) that audio replaces the clip's own, and the last frame
     is held if the line runs longer than the picture. `sound` is where to take the audio from when
-    `src` has none (an upscaled clip whose graph dropped the original's sound)."""
+    `src` has none (an upscaled clip whose graph dropped the original's sound). `heard` is the
+    shot's voice.plan_audio(): its captions and thoughts are laid in first, holding the first frame
+    of a clip that talks by itself, and those marked "show" are drawn on the picture."""
     w, h = cfg.width, cfg.height
     vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={cfg.fps},format=yuv420p")
+    src, dest = src.resolve(), dest.resolve()
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
     info = probe(src)
-    length = info["video"]
-    if line is not None:
-        hold = (voice.seconds(line) or 0.0) + 0.3 - length
-        if hold > 0.01:
-            vf += f",tpad=stop_mode=clone:stop_duration={hold:.3f}"
-            length += hold
-        cmd += ["-i", str(line), "-map", "0:v:0", "-map", "1:a:0", "-af", "aresample=48000,apad"]
-    elif info["has_audio"]:
-        cmd += ["-map", "0:v:0", "-map", "0:a:0", "-af", "aresample=48000,apad"]
-    elif sound is not None and probe(sound)["has_audio"]:
-        cmd += ["-i", str(sound), "-map", "0:v:0", "-map", "1:a:0", "-af", "aresample=48000,apad"]
+    segments = heard["segments"] if heard else []
+    lead = heard["lead"] if heard else 0.0
+    if heard:
+        length = heard["length"]
     else:
-        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v:0", "-map", "1:a:0"]
+        length = max(info["video"], (voice.seconds(line) or 0.0) + 0.3) if line is not None else info["video"]
+    hold = length - lead - info["video"]
+    pad = ([f"start_mode=clone:start_duration={lead:.3f}"] if lead > 0.01 else []) + \
+          ([f"stop_mode=clone:stop_duration={hold:.3f}"] if hold > 0.01 else [])
+    if pad:
+        vf += ",tpad=" + ":".join(pad)
+    shown = [seg for seg in segments if seg["show"]]
+    if shown:
+        # a bare file name with ffmpeg run in that folder: no Windows drive letters or backslashes to escape
+        ass = dest.with_name(re.sub(r"[^A-Za-z0-9_-]", "_", dest.stem) + ".ass")
+        write_ass(shown, cfg, ass)
+        vf += f",ass={ass.name}"
+
+    # every piece of sound with the moment it starts; they never overlap, so mixing is just layering
+    pieces: list[tuple[str, float]] = []
+
+    def add_input(path: Path) -> str:
+        cmd.extend(["-i", str(path.resolve())])
+        return f"{cmd.count('-i') - 1}:a:0"
+
+    for seg in segments:
+        if seg["audio"] is not None:
+            pieces.append((add_input(seg["audio"]), seg["start"]))
+    main_start = (heard["main_start"] if heard else 0.0) or 0.0
+    if line is not None:
+        pieces.append((add_input(line), main_start))
+    elif info["has_audio"]:
+        pieces.append(("0:a:0", lead))
+    elif sound is not None and probe(sound)["has_audio"]:
+        pieces.append((add_input(sound), lead))
+    if not pieces:
+        cmd += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
+        graph, amap = f"[0:v:0]{vf}[v]", f"{cmd.count('-i') - 1}:a:0"
+    else:
+        chains = [f"[{ref}]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                  f"adelay={round(start * 1000)}:all=1[a{i}]" for i, (ref, start) in enumerate(pieces)]
+        mix = "".join(f"[a{i}]" for i in range(len(pieces)))
+        mix += f"amix=inputs={len(pieces)}:normalize=0:dropout_transition=0,apad[a]" if len(pieces) > 1 else "apad[a]"
+        graph, amap = ";".join([f"[0:v:0]{vf}[v]", *chains, mix]), "[a]"
     tmp = dest.with_name(dest.stem + ".part.mp4")
     # an explicit length, not -shortest: with padded audio, recent FFmpeg builds overshoot the picture
-    cmd += ["-vf", vf, "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+    cmd += ["-filter_complex", graph, "-map", "[v]", "-map", amap, "-c:v", "libx264", "-crf", "18", "-preset", "medium",
             "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-t", f"{length:.3f}", str(tmp)]
-    _run(cmd)
+    _run(cmd, cwd=dest.parent)
     tmp.replace(dest)
+
+
+def _srt_time(t: float) -> str:
+    ms = max(0, round(t * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def write_srt(cues: list[tuple[float, float, str]], dest: Path) -> None:
+    """Subtitle file for the whole movie: every spoken line, caption and thought with its timing."""
+    blocks = [f"{i}\n{_srt_time(a)} --> {_srt_time(max(b, a + 0.5))}\n{text}\n"
+              for i, (a, b, text) in enumerate(sorted(cues), start=1)]
+    dest.write_text("\n".join(blocks), encoding="utf-8")
 
 
 def _timecode(frames: int, fps: int) -> str:
@@ -118,19 +197,38 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
         lines_used = {}
 
     entries: list[tuple[str, float]] = []
+    cues: list[tuple[float, float, str]] = []
+    at = 0.0  # where the current shot starts in the finished movie
     concat = cfg.work_dir / "concat.txt"
     with open(concat, "w", encoding="utf-8") as f:
         for i, (s, src) in enumerate(clips, start=1):
             dest = cfg.normalized_dir / f"{s['shot_id']}.mp4"
+            own = probe(clip_path(cfg, s))["has_audio"]
             # a clip that already talks (LTX speaking in the character's voice) keeps its own sound
-            line = None if probe(clip_path(cfg, s))["has_audio"] else voice.voice_path(cfg, s)
+            line = None if own else voice.voice_path(cfg, s)
+            talks = own and bool(voice.text_of(s, "line"))
+            heard = voice.plan_audio(cfg, s, probe(src)["video"], talks, line)
             stamp = f"{line.name}:{line.stat().st_mtime_ns}" if line else ""
+            if heard["segments"]:  # shots without captions or thoughts keep the stamp they always had
+                stamp += "|" + json.dumps([[g["kind"], g["text"], g["audio"].stat().st_mtime_ns if g["audio"] else 0, g["show"]]
+                                           for g in heard["segments"]])
             if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime or lines_used.get(s["shot_id"], "") != stamp:
-                print(f"[conform {i}/{len(clips)}] {src.name}" + (f" + {voice.speaker_of(cfg, s)}'s line" if line else ""))
-                normalize_clip(src, dest, cfg, line, clip_path(cfg, s) if src != clip_path(cfg, s) else None)
+                extras = [f"{voice.speaker_of(cfg, s)}'s line"] * bool(line) + [g["kind"] for g in heard["segments"]]
+                print(f"[conform {i}/{len(clips)}] {src.name}" + (" + " + ", ".join(extras) if extras else ""))
+                normalize_clip(src, dest, cfg, line, clip_path(cfg, s) if src != clip_path(cfg, s) else None,
+                               heard if heard["segments"] else None)
                 lines_used[s["shot_id"]] = stamp
                 lines_file.write_text(json.dumps(lines_used), encoding="utf-8")
-            entries.append((dest.name, probe(dest)["duration"]))
+            length = probe(dest)["duration"]
+            entries.append((dest.name, length))
+            for g in heard["segments"]:
+                cues.append((at + g["start"], at + g["end"], f"<i>{g['text']}</i>" if g["kind"] == "thought" else g["text"]))
+            if voice.text_of(s, "line") and (talks or line):
+                who = str(s.get("speaker") or voice.speaker_of(cfg, s) or "").strip()
+                start = at + (heard["main_start"] or 0.0)
+                end = start + (voice.seconds(line) or 0.0) if line else at + length
+                cues.append((start, min(end, at + length), (f"{who.upper()}: " if who else "") + voice.text_of(s, "line")))
+            at += length
             escaped = dest.resolve().as_posix().replace("'", "'\\''")
             f.write(f"file '{escaped}'\n")
 
@@ -138,7 +236,9 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
     _run(["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(concat),
           "-c", "copy", "-movflags", "+faststart", str(movie)])
     write_edl(entries, cfg.fps, cfg.output_dir / f"{name}.edl", name)
+    write_srt(cues, cfg.output_dir / f"{name}.srt")
     total = sum(d for _, d in entries)
     print(f"[assemble] {len(entries)} clips, {int(total // 60)}m{total % 60:04.1f}s -> {movie}")
     print(f"[assemble] EDL for DaVinci Resolve -> {cfg.output_dir / (name + '.edl')}")
+    print(f"[assemble] Subtitles ({len(cues)} lines, captions and thoughts) -> {cfg.output_dir / (name + '.srt')}")
     return movie

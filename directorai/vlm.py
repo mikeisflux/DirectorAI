@@ -22,6 +22,9 @@ Respond ONLY with a JSON object with exactly these keys:
   "dialogue_line": "The exact line spoken in this panel, copied from the script or the speech bubble. Empty string if nobody speaks.",
   "speaker": "Name of the character who speaks the line, using ONLY a name from the known-characters list. Empty string if nobody speaks or the speaker is not on the list.",
   "speaker_voice": "Short voice description such as 'low gravelly male voice'. Empty string if nobody speaks.",
+  "narration": "Text of a caption or narration box in this panel: words no character on screen says out loud. Empty string if there is none.",
+  "thought": "A character's unspoken thought in this panel (thought bubble, or a line the script marks as thought). Empty string if there is none.",
+  "thinker": "Name of the character whose thought it is, using ONLY a name from the known-characters list. Empty string if there is no thought or the thinker is not on the list.",
   "characters": ["names of the characters visible in this panel, using ONLY names from the known-characters list; empty list if none or no list is given"],
   "duration_s": seconds as a number between 3 and 8,
   "bridge_with_next": false
@@ -29,7 +32,12 @@ Respond ONLY with a JSON object with exactly these keys:
 
 Rules:
 - Use "ltx_dialogue" only when a character visibly speaks a line in this panel. Otherwise "wan_i2v".
-- Do not reuse a dialogue line that is listed as already used.
+- Keep the three kinds of text apart. "dialogue_line" is ONLY speech said out loud: an ordinary speech balloon with a tail pointing at the speaker.
+- "narration" is a caption: usually a rectangular box with no tail. In the script it is marked CAPTION, NARRATION, NARRATOR, V.O. or voice-over.
+- "thought" is unspoken: a cloud-shaped bubble or a trail of small circles leading to the character. In the script it is marked (thinking), (thought), (thoughts), (internal) or THOUGHT.
+- Never put a caption or a thought in "dialogue_line", and never repeat the same words in two fields. A panel may have any combination of the three.
+- A panel with only narration and/or a thought is "wan_i2v": nobody's mouth moves.
+- Do not reuse a dialogue line, caption or thought that is listed as already used.
 - Set "bridge_with_next" to true only if this panel is the START of one continuous motion that clearly ENDS in the next panel (same characters, same setting, same camera angle)."""
 
 
@@ -43,6 +51,9 @@ def fallback_shot(reason: str = "") -> dict:
         "motion_prompt": "Subtle natural motion, gentle camera push-in, characters breathe and shift slightly",
         "dialogue_line": "",
         "speaker_voice": "",
+        "narration": "",
+        "thought": "",
+        "thinker": "",
         "duration_s": None,
         "bridge_with_next": False,
         "needs_review": True,
@@ -54,6 +65,13 @@ def normalize_shot(data: dict, default_duration: float) -> dict:
     """Coerce whatever the model returned into a well-formed shot dict."""
     wf = data.get("workflow_type")
     dialogue = str(data.get("dialogue_line") or "").strip()
+    narration = str(data.get("narration") or "").strip()
+    thought = str(data.get("thought") or "").strip()
+    same = lambda a, b: bool(a) and "".join(a.lower().split()) == "".join(b.lower().split())
+    if same(dialogue, thought) or same(dialogue, narration):
+        dialogue = ""  # the model filed one text twice: the quieter reading wins, so no mouth moves for it
+    if same(thought, narration):
+        thought = ""
     if wf not in WORKFLOW_TYPES:
         wf = "ltx_dialogue" if dialogue else "wan_i2v"
     if wf == "ltx_dialogue" and not dialogue:
@@ -68,7 +86,10 @@ def normalize_shot(data: dict, default_duration: float) -> dict:
         "motion_prompt": motion or fallback_shot()["motion_prompt"],
         "dialogue_line": dialogue,
         "speaker": str(data.get("speaker") or "").strip() if dialogue else "",
-        "speaker_voice": str(data.get("speaker_voice") or "").strip(),
+        "speaker_voice": str(data.get("speaker_voice") or "").strip() if dialogue else "",
+        "narration": narration,
+        "thought": thought,
+        "thinker": str(data.get("thinker") or "").strip() if thought else "",
         "duration_s": round(max(2.0, min(10.0, duration)), 1),
         "bridge_with_next": data.get("bridge_with_next") is True,
     }
@@ -97,7 +118,7 @@ def analyze_panel(
     if characters:
         user += "\n\nKnown characters:\n" + "\n".join(f"- {n}: {d}" for n, d in characters.items())
     if used_dialogue:
-        user += "\n\nDialogue already used on this page:\n" + "\n".join(f"- {d}" for d in used_dialogue)
+        user += "\n\nDialogue, captions and thoughts already used on this page:\n" + "\n".join(f"- {d}" for d in used_dialogue)
     payload = {
         "model": model,
         "format": "json",

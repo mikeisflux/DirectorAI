@@ -330,3 +330,33 @@ def test_hand_drawn_boxes_and_renumbered_shots_keep_their_files(tmp_path):
                  {"shot_0001", "shot_0002", "shot_0003", "shot_0004"})
     assert sorted(p.name for p in cfg.clean_dir.iterdir()) == ["shot_0001.png", "shot_0004.png"]
     assert (cfg.frames_dir / "shot_0004.png").read_text() == "shot_0003"
+
+
+def test_voiceover_timing(tmp_path):
+    from directorai import voice
+    from directorai.config import Config
+
+    cfg = Config(work_dir=tmp_path)
+    shot = {"shot_id": "s1", "narration": "One two three.", "thought": "Hm."}
+    # no voices: both are on-screen text at a reading pace, one after the other
+    plan = voice.plan_audio(cfg, shot, 1.0, False, None)
+    assert [(g["kind"], g["start"], g["end"], g["show"]) for g in plan["segments"]] == [
+        ("narration", 0.0, 2.0, True), ("thought", 2.25, 4.25, True)]
+    assert (plan["lead"], plan["main_start"], plan["length"]) == (0.0, None, 4.55)
+    # a clip that talks by itself waits for them on its first frame
+    plan = voice.plan_audio(cfg, shot, 3.0, True, None)
+    assert (plan["lead"], plan["main_start"], plan["length"]) == (4.5, 4.5, 7.5)
+    # voice only, and there is no voice: the text is left out and the shot is untouched
+    cfg.voiceover_text = "never"
+    assert voice.plan_audio(cfg, shot, 1.0, False, None) == {"segments": [], "lead": 0.0, "main_start": None, "length": 1.0}
+    assert voice.plan_audio(cfg, {"shot_id": "old"}, 3.0, True, None)["length"] == 3.0   # shot from an older list
+    assert voice.reading_seconds("word " * 26) == 10.8
+
+    cfg.voices = {"Mara": "m.wav", "The Narrator": "n.wav"}
+    cfg.narrator = "the narrator"
+    assert voice.narrator_of(cfg) == "The Narrator"
+    assert voice.thinker_of(cfg, {"thinker": "MARA"}) == "Mara"
+    assert voice.thinker_of(cfg, {"characters": ["mara"]}) == "Mara"          # alone in the shot: it is their thought
+    assert voice.thinker_of(cfg, {"characters": ["Mara", "Dex"]}) is None
+    assert voice.wanted(cfg, {"narration": "Later."}, "narration")["speaker"] == "The Narrator"
+    assert voice.wanted(cfg, {"thought": "Hm."}, "thought") is None

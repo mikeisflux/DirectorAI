@@ -6,6 +6,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import cv2
+import numpy as np
 import pytest
 
 from directorai.cli import main
@@ -110,6 +111,8 @@ def servers(tmp_path):
                     {"workflow_type": "wan_i2v", "motion_prompt": "Wide shot", "dialogue_line": "",
                      "duration_s": 3, "bridge_with_next": True},
                 ][n % 3]
+                if state.get("replies"):
+                    shot = state["replies"][n % len(state["replies"])]
                 return self._json({"message": {"content": json.dumps(shot)}})
             self._json({}, 404)
 
@@ -362,3 +365,176 @@ def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch):
 
     assert main(["assemble"]) == 0                   # the clip keeps the sound it was generated with
     assert 0.9 < duration("work/05_normalized/shot_0001.mp4") < 1.1
+
+
+def silences(path):
+    """[(start, end)] of the silent stretches in a file's sound."""
+    err = subprocess.run(["ffmpeg", "-v", "info", "-i", str(path), "-af", "silencedetect=n=-45dB:d=0.1", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    import re
+    starts = [float(x) for x in re.findall(r"silence_start: ([\d.]+)", err)]
+    ends = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", err)]
+    return list(zip(starts, ends + [duration(path)] * (len(starts) - len(ends))))
+
+
+def grab(path, t):
+    out = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", str(path), "-frames:v", "1", "-f", "image2pipe",
+                          "-vcodec", "png", "-"], capture_output=True, check=True).stdout
+    return cv2.imdecode(np.frombuffer(out, np.uint8), cv2.IMREAD_COLOR).astype(int)
+
+
+def test_planner_separates_captions_and_thoughts(tmp_path, servers, monkeypatch):
+    addr, state = servers
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "config.toml").write_text(
+        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\npanel_detector = "gutters"\n[characters]\nMara = "silver bob"\n')
+    state["replies"] = [
+        {"workflow_type": "wan_i2v", "motion_prompt": "Rain on the window", "narration": "Later that night."},
+        # the model filed the thought as speech too: it must not become a lip-synced line
+        {"workflow_type": "ltx_dialogue", "motion_prompt": "She frowns", "dialogue_line": "He lied.", "speaker": "Mara",
+         "thought": "He  lied.", "thinker": "Mara", "characters": ["Mara"]},
+        {"workflow_type": "ltx_dialogue", "motion_prompt": "She turns", "dialogue_line": "Get out.", "speaker": "Mara",
+         "narration": "She had waited long enough.", "thinker": "Mara"},
+    ]
+    assert main(["plan"]) == 0
+    one, two, three = json.loads((tmp_path / "work/shot_list.json").read_text())
+    assert (one["narration"], one["thought"], one["dialogue_line"], one["workflow_type"]) == ("Later that night.", "", "", "wan_i2v")
+    assert (two["thought"], two["thinker"], two["dialogue_line"], two["speaker"], two["workflow_type"]) == ("He  lied.", "Mara", "", "", "wan_i2v")
+    assert (three["dialogue_line"], three["narration"], three["thinker"], three["workflow_type"]) == (
+        "Get out.", "She had waited long enough.", "", "ltx_dialogue")
+    assert "captions and thoughts already used" in state["ollama_calls"][2]
+    used = state["ollama_calls"][2].split("already used")[1]
+    assert "- Later that night." in used and "- He  lied." in used
+
+
+def test_captions_and_thoughts(tmp_path, servers, monkeypatch, capsys):
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    ltx = api_workflow("ltx")
+    ltx["2"] = {"class_type": "LoadAudio", "inputs": {"audio": "ref.mp3"}, "_meta": {"title": "VOICE_SAMPLE"}}
+    for name, wf in (("wan_i2v", api_workflow("wan")), ("ltx_dialogue", ltx), ("tts", tts_workflow())):
+        (tmp_path / f"workflows/{name}.json").write_text(json.dumps(wf))
+    (tmp_path / "voices").mkdir()
+    for who in ("mara", "narrator"):
+        shutil.copy(tmp_path / "media/line.flac", tmp_path / f"voices/{who}.flac")
+    config = (f'comfy_server = "{addr}"\nreframe = "blur"\n'
+              '[voices]\nMara = "voices/mara.flac"\nNarrator = "voices/narrator.flac"\n')
+    (tmp_path / "config.toml").write_text(config)
+    assert main(["plan", "--no-vlm"]) == 0
+    path = tmp_path / "work/shot_list.json"
+    shots = json.loads(path.read_text())
+    # 1: a caption, then Mara's thought; nobody speaks.  2: a caption, then Mara says a line out loud.
+    # 3: Dex's thought, and Dex has no voice clip.  (A shot list from before this feature has none of these keys.)
+    shots[0].update(narration="Later that night.", thought="He lied.", thinker="mara", workflow_type="ltx_dialogue", duration_s=2.0)
+    shots[1].update(narration="She had waited long enough.", dialogue_line="Get out.", speaker="Mara")
+    shots[2].update(thought="Not again.", thinker="Dex")
+    path.write_text(json.dumps(shots))
+
+    assert main(["render"]) == 0
+    out = capsys.readouterr().out
+    assert "1 caption(s) / thought(s) have no voice" in out and "shown as on-screen text" in out and "shot_0003 thought" in out
+    sent = list(state["prompts"].values())
+    tts = [w for w in sent if w["20"]["class_type"] == "SaveAudio"]
+    assert [(w["10"]["inputs"]["text"], w["1"]["inputs"]["audio"]) for w in tts] == [
+        ("Later that night.", "directorai_voice_Narrator.flac"), ("He lied.", "directorai_voice_Mara.flac"),
+        ("She had waited long enough.", "directorai_voice_Narrator.flac")]       # the spoken line is left to LTX
+    by_shot = {w["1"]["inputs"]["image"]: w for w in sent if "image" in w["1"]["inputs"]}
+    one, two, three = (by_shot[f"directorai_shot_000{i}.png"] for i in (1, 2, 3))
+    # heard-only text never reaches the lip-sync graph, and the picture is told nobody talks
+    assert one["20"]["class_type"] == "wan" and three["20"]["class_type"] == "wan"
+    assert "Nobody is speaking, mouths stay closed" in one["10"]["inputs"]["text"]
+    assert "Later that night" not in one["10"]["inputs"]["text"] and "He lied" not in one["10"]["inputs"]["text"]
+    assert one["12"]["inputs"]["length"] == 77        # 2 s caption + pause + 2 s thought, not the shot's 2 s
+    assert two["20"]["class_type"] == "ltx" and two["2"]["inputs"]["audio"] == "directorai_voice_Mara.flac"
+    assert "[SPEECH]: Get out." in two["10"]["inputs"]["text"] and "waited" not in two["10"]["inputs"]["text"]
+    assert "mouths stay closed" not in two["10"]["inputs"]["text"]
+    for name in ("shot_0001.narration.flac", "shot_0001.thought.flac", "shot_0002.narration.flac"):
+        assert (tmp_path / "work/04_voice" / name).exists()
+    assert not (tmp_path / "work/04_voice/shot_0002.flac").exists()
+
+    assert main(["assemble"]) == 0
+    out = capsys.readouterr().out
+    assert "shot_0001.mp4 + narration, thought" in out
+    norm = tmp_path / "work/05_normalized"
+    # 1: caption 0-2 s, thought 2.25-4.25 s, over a 1 s clip held on its last frame
+    assert 4.45 < duration(norm / "shot_0001.mp4") < 4.7
+    gaps = silences(norm / "shot_0001.mp4")
+    assert abs(gaps[0][0] - 2.0) < 0.08 and abs(gaps[0][1] - 2.25) < 0.08 and abs(gaps[1][0] - 4.25) < 0.08
+    # 2: the talking clip waits on its first frame for the caption, then plays with its own sound in sync
+    assert 3.15 < duration(norm / "shot_0002.mp4") < 3.4
+    gaps = silences(norm / "shot_0002.mp4")
+    assert len(gaps) == 1 and abs(gaps[0][0] - 2.0) < 0.08 and abs(gaps[0][1] - 2.25) < 0.08
+    assert np.abs(grab(norm / "shot_0002.mp4", 0.1) - grab(norm / "shot_0002.mp4", 2.0)).mean() < 2     # held
+    assert np.abs(grab(norm / "shot_0002.mp4", 2.3) - grab(norm / "shot_0002.mp4", 3.0)).mean() > 2     # moving
+    # 3: no voice for Dex, so his thought is drawn on the picture for a readable two seconds
+    assert 2.2 < duration(norm / "shot_0003.mp4") < 2.45
+    assert "Dialogue: 0,0:00:00.00,0:00:02.00,thought,,0,0,0,,Not again." in (norm / "shot_0003.ass").read_text()
+    assert not (norm / "shot_0001.ass").exists()       # voiced text is not also drawn, by default
+
+    srt = (tmp_path / "output/rough_cut.srt").read_text()
+    assert "[assemble] Subtitles (5 lines" in out
+    blocks = [b.splitlines()[1:] for b in srt.strip().split("\n\n")]
+    assert [b[1] for b in blocks] == ["Later that night.", "<i>He lied.</i>", "She had waited long enough.",
+                                      "MARA: Get out.", "<i>Not again.</i>"]
+    assert blocks[0][0] == "00:00:00,000 --> 00:00:02,000" and blocks[1][0] == "00:00:02,250 --> 00:00:04,250"
+    start = float(blocks[3][0][6:8]) + float(blocks[3][0][9:12]) / 1000        # shot 2 starts ~4.55, its line 2.25 later
+    assert 6.6 < start < 7.0
+
+    # nothing is redone when nothing changed
+    n = len(state["prompts"])
+    assert main(["render"]) == 0 and len(state["prompts"]) == n
+    assert main(["assemble"]) == 0 and "[conform" not in capsys.readouterr().out
+
+    # "always": voiced captions are drawn as well; the drawn text sits low on the picture
+    (tmp_path / "config.toml").write_text('voiceover_text = "always"\n' + config)
+    assert main(["assemble"]) == 0
+    assert "Later that night." in (norm / "shot_0001.ass").read_text()
+    with_text, raw = grab(norm / "shot_0001.mp4", 1.0), grab(norm / "shot_0001.mp4", 2.1)
+    h = raw.shape[0]
+    assert np.abs(with_text[: h // 2] - raw[: h // 2]).mean() < 0.5 < 2 < np.abs(with_text[h * 3 // 4:] - raw[h * 3 // 4:]).mean()
+
+    # "never": voice only, and text that has no voice is left out, so shot 3 is its plain 1 s again
+    (tmp_path / "config.toml").write_text('voiceover_text = "never"\n' + config)
+    assert main(["assemble"]) == 0
+    assert 0.9 < duration(norm / "shot_0003.mp4") < 1.1
+    assert 4.45 < duration(norm / "shot_0001.mp4") < 4.7
+    assert "Not again" not in (tmp_path / "output/rough_cut.srt").read_text()
+
+    # editing a caption re-voices just that caption
+    shots[0]["narration"] = "Much later."
+    path.write_text(json.dumps(shots))
+    (tmp_path / "config.toml").write_text(config)
+    assert main(["render"]) == 0 and len(state["prompts"]) == n + 1
+    assert list(state["prompts"].values())[-1]["10"]["inputs"]["text"] == "Much later."
+
+
+def test_captions_without_a_voice_graph(tmp_path, servers, monkeypatch, capsys):
+    """No TTS graph at all: nothing fails, captions and thoughts become on-screen text."""
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    (tmp_path / "workflows/wan_i2v.json").write_text(json.dumps(api_workflow("wan")))
+    (tmp_path / "config.toml").write_text(f'comfy_server = "{addr}"\nreframe = "blur"\n')
+    assert main(["plan", "--no-vlm"]) == 0
+    path = tmp_path / "work/shot_list.json"
+    shots = json.loads(path.read_text())
+    shots[0].update(narration="A long caption that takes a while to read, with quite a few words in it, you see.", thought="Hm.")
+    path.write_text(json.dumps(shots))
+    assert main(["render"]) == 0
+    assert "2 caption(s) / thought(s) have no voice because there is no 'Character voices' graph" in capsys.readouterr().out
+    assert main(["assemble"]) == 0
+    ass = (tmp_path / "work/05_normalized/shot_0001.ass").read_text()
+    assert ",narration,,0,0,0,,A long caption" in ass and ",thought,,0,0,0,,Hm." in ass
+    assert 10.0 < duration("work/05_normalized/shot_0001.mp4") < 10.6     # 17 words ~7.3 s, pause, 2 s
+    assert 0.9 < duration("work/05_normalized/shot_0002.mp4") < 1.1

@@ -181,6 +181,39 @@ If the comic's art is not already in the look you want, add the optional
 `restyle.json` workflow to redraw each frame before animation; see
 [workflows/README.md](workflows/README.md).
 
+### Captions and thoughts
+
+Not every word in a comic is said out loud, so each shot keeps three kinds of
+text apart:
+
+| Field | What it is | How it ends up in the movie |
+|---|---|---|
+| `dialogue_line` (+ `speaker`) | a speech balloon | spoken, with the mouth moving |
+| `narration` | a caption / narration box | read by the narrator over the picture |
+| `thought` (+ `thinker`) | a thought bubble, internal monologue | heard in that character's voice, mouth closed |
+
+`plan` sorts them by the look of the lettering (tailed balloon, plain box,
+cloud bubble) and by script cues such as `CAPTION:`, `NARRATOR`, `(V.O.)` or
+`(thinking)`. Check them on the **Shots** step; each shot has a box for each.
+
+- Captions are read in the voice clip of the character named by `narrator`
+  (default `"Narrator"`): add a character called Narrator under
+  **Setup > Characters and voices** and give it a voice clip, or point
+  `narrator` at one of your characters. Thoughts use the thinker's own clip.
+  Both need the `tts.json` graph.
+- They never go to the lip-sync model. A shot with only a caption or thought is
+  animated by Wan with "nobody is speaking" added to its prompt.
+- In a shot, the caption is heard first, then the thought, then any spoken
+  line. The clip is made long enough where the video model allows; past that
+  the last frame is held. A clip that talks by itself (LTX) waits on its first
+  frame while the caption is read, so its lip-sync is untouched.
+- `voiceover_text` decides whether they are also drawn on the picture:
+  `"auto"` (default) only where there is no voice for them, so nothing is
+  silently lost if the TTS graph or a voice clip is missing; `"always"` text as
+  well as voice; `"never"` voice only (unvoiced ones are then left out).
+- `assemble` also writes `output/rough_cut.srt` with every spoken line,
+  caption and thought, timed to the movie.
+
 ### plan
 
 Writes `work/shot_list.json`, one entry per panel:
@@ -194,6 +227,9 @@ Writes `work/shot_list.json`, one entry per panel:
   "motion_prompt": "She turns from the window, slow push-in on her face",
   "dialogue_line": "You came back.",
   "speaker_voice": "soft low female voice",
+  "narration": "",
+  "thought": "",
+  "thinker": "",
   "characters": ["Mara"],
   "duration_s": 4.0,
   "bridge_with_next": false

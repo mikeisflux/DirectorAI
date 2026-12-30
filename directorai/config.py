@@ -72,6 +72,11 @@ class Config:
     characters: dict[str, str] = field(default_factory=dict)
     # name -> voice clip (audio file); every line that character speaks is read in this voice
     voices: dict[str, str] = field(default_factory=dict)
+    # whose voice clip reads captions / narration boxes (a name from [voices])
+    narrator: str = "Narrator"
+    # captions and thoughts as on-screen text: "auto" = only where there is no voice for them,
+    # "always" = text as well as voice, "never" = voice only
+    voiceover_text: str = "auto"
 
     wan_fps: int = 16
     wan_frame_step: int = 4
@@ -128,6 +133,8 @@ class Config:
             raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
         if self.panel_detector not in ("vision", "gutters"):
             raise ValueError(f"panel_detector must be 'vision' or 'gutters', got {self.panel_detector!r}")
+        if self.voiceover_text not in ("auto", "always", "never"):
+            raise ValueError(f"voiceover_text must be 'auto', 'always' or 'never', got {self.voiceover_text!r}")
         if self.skip_front_pages < 0 or self.skip_back_pages < 0:
             raise ValueError("skip_front_pages and skip_back_pages cannot be negative")
         from .ingest import parse_page_list, parse_spread_list

@@ -88,14 +88,17 @@ def build_prompt(cfg: Config, shot: dict, kind: str, voice_clip: bool = False) -
     prompt = shot["motion_prompt"]
     if notes := character_notes(cfg, shot):
         prompt = f"{prompt.rstrip('. ')}. {notes}"
+    if kind != "ltx" and any(voice.text_of(shot, k) for k in voice.VOICEOVER_KINDS):
+        # a caption or a thought is heard over the picture: nobody on screen may be seen saying it
+        prompt = f"{prompt.rstrip('. ')}. Nobody is speaking, mouths stay closed"
     if kind == "ltx" and voice_clip:
         # the tagged prompt of LTX ID-LoRA graphs, which speak the line in a reference voice
         manner = shot.get("speaker_voice") or "clear natural speaking voice"
         return (f"[VISUAL]: {_with_style(cfg, prompt)}\n[SPEECH]: {shot['dialogue_line']}\n"
                 f"[SOUNDS]: {manner.rstrip('. ')}, quiet room tone, no music.")
     if kind == "ltx":
-        voice = shot.get("speaker_voice") or "natural voice"
-        prompt = f"{prompt.rstrip('. ')}. The character says in a {voice}: \"{shot['dialogue_line']}\""
+        how = shot.get("speaker_voice") or "natural voice"
+        prompt = f"{prompt.rstrip('. ')}. The character says in a {how}: \"{shot['dialogue_line']}\""
     return _with_style(cfg, prompt)
 
 
@@ -317,6 +320,25 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
             voice_failed[s["shot_id"]] = f"voice: {e}"
             print(f"  ! {e}")
 
+    # Captions and thoughts, in the narrator's and the thinker's voice. They never move a mouth.
+    todo = [(s, k) for s in selected for k in voice.VOICEOVER_KINDS
+            if "tts" in templates and voice.wanted(cfg, s, k) is not None and voice.voice_path(cfg, s, k) is None]
+    for i, (s, k) in enumerate(todo, start=1):
+        print(f"[voice-over {i}/{len(todo)}] {s['shot_id']} {k} ({voice.voice_of(cfg, s, k)})")
+        try:
+            voice.make_voice(cfg, client, templates["tts"], s, uploaded, k)
+        except (comfy.ComfyError, OSError) as e:
+            voice_failed[f"{s['shot_id']} {k}"] = f"voice-over: {e}"
+            print(f"  ! {e}")
+    unvoiced = [f"{s['shot_id']} {k}" for s in selected for k in voice.VOICEOVER_KINDS
+                if voice.text_of(s, k) and voice.voice_path(cfg, s, k) is None and f"{s['shot_id']} {k}" not in voice_failed]
+    if unvoiced:
+        why = ("there is no 'Character voices' graph" if "tts" not in templates
+               else f"'{cfg.narrator}' or the thinking character has no voice clip")
+        what = "left out of the movie" if cfg.voiceover_text == "never" else "shown as on-screen text instead"
+        shown = ", ".join(unvoiced[:6]) + (" ..." if len(unvoiced) > 6 else "")
+        print(f"[render] {len(unvoiced)} caption(s) / thought(s) have no voice because {why}: {what} ({shown}).")
+
     # Pass 1: widescreen frames. A bridged shot also needs the next shot's frame.
     need_frames = {s["shot_id"]: s for s in selected if not clip_path(cfg, s).exists()}
     for s in list(need_frames.values()):
@@ -347,8 +369,11 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
                 continue
             try:
                 line = voice.voice_path(cfg, s) if voiced[sid] else None
-                # room for the whole line, within what the video model handles in one clip
-                need = min(10.0, (voice.seconds(line) or 0.0) + 0.4) if line else 0.0
+                # room for everything that is heard over a silent clip (caption, thought, voiced line),
+                # within what the video model handles in one clip; assemble holds the last frame for the
+                # rest. A clip that talks by itself only needs its own line: captions wait on its first frame.
+                heard = voice.plan_audio(cfg, s, 0.0, False, line)
+                need = min(10.0, heard["length"] + 0.1) if kind != "ltx" and (line or heard["segments"]) else 0.0
                 sample = voice.upload_sample(cfg, client, voice.speaker_of(cfg, s), uploaded) if lipsync[sid] else None
                 _make_clip(cfg, client, templates[kind], s, nxt, kind, need, sample)
             except (comfy.ComfyError, OSError) as e:

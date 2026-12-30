@@ -291,6 +291,8 @@ class App:
                 "frame": self._file_info(cfg, frame_path(cfg, s)),
                 "clip": self._file_info(cfg, final_clip(cfg, s)),
                 "voice": self._file_info(cfg, line) if line else None,
+                **{kind: self._file_info(cfg, p) if (p := voice.voice_path(cfg, s, kind)) else None
+                   for kind in voice.VOICEOVER_KINDS},
             }
         return {"shots": shots, "media": media}
 

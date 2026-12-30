@@ -55,6 +55,9 @@ def test_gui_full_flow(gui, servers, tmp_path):
     assert r.status_code == 200 and load_config(tmp_path / "config.toml").characters == {"Mara": "silver bob"}
     assert requests.post(gui + "/api/config", json={"reframe": "sideways"}).status_code == 400
     assert requests.post(gui + "/api/config", json={"fps": "fast"}).status_code == 400
+    assert requests.post(gui + "/api/config", json={"voiceover_text": "sometimes"}).status_code == 400
+    assert requests.post(gui + "/api/config", json={"voiceover_text": "always", "narrator": "Mara"}).status_code == 200
+    assert requests.post(gui + "/api/config", json={"voiceover_text": "auto"}).json()["narrator"] == "Mara"
     assert load_config(tmp_path / "config.toml").reframe == "blur"
 
     # upload a 4-page book and a script; junk types are refused

@@ -162,8 +162,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
             shot = {"shot_id": shot_id, **rec, **vlm.normalize_shot(data, cfg.default_duration)}
             tag = "REVIEW" if shot.get("needs_review") else shot["workflow_type"]
             print(f"  {shot_id}  p{rec['page']}/{rec['panel']}  {tag:12s} {shot['motion_prompt'][:70]}")
-        if shot.get("dialogue_line"):
-            used_on_page.append(shot["dialogue_line"])
+        used_on_page += [shot[k] for k in ("dialogue_line", "narration", "thought") if shot.get(k)]
         shots.append(shot)
         if i % 10 == 9:
             cfg.work_dir.mkdir(parents=True, exist_ok=True)

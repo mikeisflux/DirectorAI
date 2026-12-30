@@ -359,6 +359,27 @@ async function renderSetup(main) {
   main.append(h("div", {class: "card"}, h("h3", {}, "Characters and voices"),
     h("p", {class: "sub"}, "Describe each character once. The description is repeated in every shot they appear in, which keeps them on-model. Give each one a voice clip (10 to 30 seconds of clean speech, no music) and every line they speak is read in that same voice; this needs the “Character voices” graph above."),
     rows, h("div", {class: "row", style: "margin-top:10px"}, h("button", {class: "btn small", onclick: () => addRow("", "")}, "Add character"))));
+
+  // captions and thoughts
+  const voiceNames = [...new Set([...Object.keys(S.config.voices), ...Object.keys(S.config.characters), S.config.narrator].filter(Boolean))];
+  const narrator = h("select", {onchange: async e => { await saveConfig({narrator: e.target.value}); drawOver(); }},
+    voiceNames.map(n => h("option", {value: n, selected: n.toLowerCase() === S.config.narrator.toLowerCase()}, n + (n in S.config.voices ? "" : " (no voice clip yet)"))));
+  const textMode = h("select", {onchange: e => saveConfig({voiceover_text: e.target.value})},
+    [["auto", "Only where there is no voice for it"], ["always", "Always, as well as the voice"], ["never", "Never (voice only)"]]
+      .map(([v, label]) => h("option", {value: v, selected: S.config.voiceover_text === v}, label)));
+  const overNote = h("p", {class: "note", style: "margin:12px 0 0"});
+  const drawOver = () => {
+    const tts = S.workflows.find(w => w.key === "tts"), hasTts = tts && tts.exists && !tts.problems.length;
+    const hasNarr = Object.keys(S.config.voices).some(n => n.toLowerCase() === S.config.narrator.toLowerCase());
+    overNote.textContent = !hasTts ? "Right now captions and thoughts appear as on-screen text only: reading them aloud needs the “Character voices” graph above, which is not filled."
+      : !hasNarr ? `Captions appear as on-screen text until “${S.config.narrator}” has a voice clip: add a character with that name above and set a voice. Thoughts are read in the thinker’s voice.`
+      : `Captions are read in ${S.config.narrator}’s voice and thoughts in the thinker’s voice.`;
+  };
+  drawOver();
+  main.append(h("div", {class: "card"}, h("h3", {}, "Captions and thoughts"),
+    h("p", {class: "sub"}, "Caption boxes are read by a narrator, and thought bubbles are heard in the character’s own voice with their mouth closed. Neither is lip-synced. Each shot has its own Caption and Thought boxes on the Shots step."),
+    h("div", {class: "grid"}, h("div", {}, h("label", {}, "Narrator (whose voice reads captions)"), narrator),
+      h("div", {}, h("label", {}, "Show captions and thoughts as text on the picture"), textMode)), overNote));
 }
 
 // ------------------------------------------------------------------ pages
@@ -482,9 +503,17 @@ async function renderShots(main) {
             h("option", {value: "", selected: !s.speaker}, "Automatic"),
             [...new Set([...speakers, ...(s.speaker ? [s.speaker] : [])])].map(n => h("option", {value: n, selected: s.speaker === n}, n + (n in S.config.voices ? "" : " (no voice clip)"))))),
           h("div", {}, h("label", {}, "Seconds"), h("input", {type: "number", min: 2, max: 10, step: 0.5, value: s.duration_s, onchange: e => set("duration_s", Number(e.target.value))})),
-          text("Spoken line", "dialogue_line", "wide"),
+          text("Spoken line (said out loud: the speaker's mouth moves)", "dialogue_line", "wide"),
           text("Voice description (only used when the speaker has no voice clip)", "speaker_voice", "wide"),
           m.voice && h("div", {class: "wide"}, h("label", {}, "The line as spoken"), h("audio", {controls: true, preload: "none", src: `${m.voice.url}?v=${m.voice.v}`, style: "width:100%;height:32px"})),
+          text("Caption / narration (read by the narrator: nobody on screen says it)", "narration", "wide"),
+          m.narration && h("div", {class: "wide"}, h("label", {}, "The caption as read"), h("audio", {controls: true, preload: "none", src: `${m.narration.url}?v=${m.narration.v}`, style: "width:100%;height:32px"})),
+          h("div", {class: "wide", style: "display:grid;grid-template-columns:1fr 220px;gap:10px"},
+            text("Thought (heard in their voice: their mouth stays closed)", "thought"),
+            h("div", {}, h("label", {}, "Who is thinking"), h("select", {title: "Whose thought it is. Their voice clip from Setup is used.", onchange: e => set("thinker", e.target.value)},
+              h("option", {value: "", selected: !s.thinker}, "Automatic"),
+              [...new Set([...speakers, ...(s.thinker ? [s.thinker] : [])])].map(n => h("option", {value: n, selected: s.thinker === n}, n + (n in S.config.voices ? "" : " (no voice clip)")))))),
+          m.thought && h("div", {class: "wide"}, h("label", {}, "The thought as heard"), h("audio", {controls: true, preload: "none", src: `${m.thought.url}?v=${m.thought.v}`, style: "width:100%;height:32px"})),
           h("div", {class: "wide row"},
             names.map(n => h("label", {class: "check"}, h("input", {type: "checkbox", checked: [...chars].some(c => c.toLowerCase() === n.toLowerCase()),
               onchange: e => { const cur = (s.characters || []).filter(c => c.toLowerCase() !== n.toLowerCase()); if (e.target.checked) cur.push(n); set("characters", cur); }}), n)),

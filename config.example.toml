@@ -58,6 +58,13 @@ ltx_frame_step = 8
 
 comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 
+# Captions / narration boxes are read in this character's voice clip (a name from [voices]).
+# Thought bubbles are read in the thinking character's own clip.
+narrator = "Narrator"
+# Also draw captions and thoughts on the picture: "auto" = only where there is no voice
+# for them, "always" = text as well as voice, "never" = voice only.
+voiceover_text = "auto"
+
 # Character sheet. The vision model tags which of these appear in each shot,
 # and the description is repeated in that shot's prompt so the video model
 # keeps them on-model. Describe only fixed visual traits. Must stay above [voices] and [workflows].
@@ -70,6 +77,7 @@ comfy_timeout = 3600      # seconds to wait for one ComfyUI job
 [voices]
 # Mara = "voices/mara.wav"
 # Dex  = "voices/dex.wav"
+# Narrator = "voices/narrator.wav"
 
 [workflows]               # file names inside workflows_dir
 clean    = "clean.json"         # optional: removes speech bubbles / lettering

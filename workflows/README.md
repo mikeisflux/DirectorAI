@@ -69,6 +69,9 @@ that only offers built-in named voices will not work.
 - `TTS_TEXT`: the node the line to speak is typed into.
 - `OUTPUT_AUDIO`: the Save Audio node.
 
+The same graph also reads captions (in the narrator's voice clip) and thought
+bubbles (in the thinking character's clip); no extra graph is needed for those.
+
 Run it once by hand with one of your voice clips and listen to the result
 before rendering. Seeds in this graph are left as you saved them, so a
 character's delivery stays steadier from line to line.
