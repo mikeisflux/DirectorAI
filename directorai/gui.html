@@ -357,7 +357,7 @@ async function renderSetup(main) {
   Object.entries(S.config.characters).forEach(([n, d]) => addRow(n, d));
   Object.keys(S.config.voices).filter(n => !(n in S.config.characters)).forEach(n => addRow(n, ""));
   main.append(h("div", {class: "card"}, h("h3", {}, "Characters and voices"),
-    h("p", {class: "sub"}, "Describe each character once. The description is repeated in every shot they appear in, which keeps them on-model. Give each one a voice clip (10 to 30 seconds of clean speech, no music) and every line they speak is read in that same voice; this needs the “Character voices” graph above."),
+    h("p", {class: "sub"}, "Describe each character once. The description is repeated in every shot they appear in, which keeps them on-model. Give each one a voice clip (10 to 30 seconds of clean speech, no music) and every line they speak is in that same voice. If your “Spoken dialogue” graph has a VOICE_SAMPLE node it speaks the lines itself, lip-synced, and nothing else is needed; otherwise this needs the “Character voices” graph above. Captions and thoughts are only read aloud with the “Character voices” graph."),
     rows, h("div", {class: "row", style: "margin-top:10px"}, h("button", {class: "btn small", onclick: () => addRow("", "")}, "Add character"))));
 
   // captions and thoughts

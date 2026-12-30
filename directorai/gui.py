@@ -36,7 +36,7 @@ WORKFLOW_INFO = {
     "wan_flf": ("Bridge two panels", "Wan first/last-frame graph for motion that runs from one panel into the next."),
     "ltx": ("Spoken dialogue", "LTX image-to-video with audio, for shots where a character speaks."),
     "upscale": ("Upscale the clips", "Video upscaling graph. Clips are generated small, then enlarged by this before the movie is built."),
-    "tts": ("Character voices", "Voice-cloning text-to-speech. Reads each spoken line in the voice clip you gave that character."),
+    "tts": ("Character voices", "Voice-cloning text-to-speech. Reads captions and thoughts aloud, and spoken lines when the Spoken dialogue graph cannot use voice clips itself."),
 }
 JOB_COMMANDS = {"plan", "render", "assemble", "run"}
 
