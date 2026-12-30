@@ -327,7 +327,7 @@ def test_upscale(tmp_path, servers, monkeypatch):
     assert main(["assemble"]) == 0 and (tmp_path / "output/rough_cut.mp4").exists()
 
 
-def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch):
+def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch, capsys):
     addr, state = servers
     state["fail_once"].clear()
     monkeypatch.chdir(tmp_path)
@@ -353,6 +353,8 @@ def test_lipsync_voice_through_ltx(tmp_path, servers, monkeypatch):
     path.write_text(json.dumps(shots))
 
     assert main(["render"]) == 0
+    out = capsys.readouterr().out
+    assert "spoken in Mara's voice clip (mara.flac)" in out and "NOT in a character's voice: 'Dex' has no voice clip" in out
     sent = list(state["prompts"].values())
     assert not any(w["20"]["class_type"] == "SaveAudio" for w in sent)       # the video model speaks; no TTS pass
     by_shot = {w["1"]["inputs"]["image"]: w for w in sent}

@@ -363,6 +363,17 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
             done += 1
             sid, nxt = s["shot_id"], nxt_of[s["shot_id"]]
             print(f"[clip {done}/{len(pending)}] {sid} ({kind})")
+            if kind == "ltx" and voice.text_of(s, "line"):
+                who = voice.speaker_of(cfg, s)
+                if lipsync[sid]:
+                    print(f"  spoken in {who}'s voice clip ({Path(cfg.voices[who]).name})")
+                elif who:
+                    print(f"  ! NOT in {who}'s voice: the Spoken dialogue graph has no node titled VOICE_SAMPLE, "
+                          "so it cannot take a voice clip and invents a voice.")
+                else:
+                    named = str(s.get("speaker") or "").strip()
+                    print("  ! NOT in a character's voice: " + (f"'{named}' has no voice clip on Setup." if named else
+                          "the shot has no Speaker set (and not exactly one character ticked), so nobody's voice clip was chosen."))
             if kind == "wan_flf" and not frame_path(cfg, nxt).exists():
                 failed[sid] = f"clip: frame of {nxt['shot_id']} (bridge target) is missing"
                 print(f"  ! {failed[sid]}")
