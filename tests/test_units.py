@@ -274,3 +274,31 @@ def test_bracketed_pages_and_numbered_panels():
     assert "Josh" in idx.excerpt(1, 0, panel=1, panels_on_page=3) and "Mary Jo" in idx.excerpt(1, 0, panel=1, panels_on_page=3)
     assert "Odd numbering" in idx.excerpt(2, 0, panel=1, panels_on_page=2)     # 1, 3 is not 1..2: whole page
     assert "Josh" in idx.excerpt(1, 0) and "Mary Jo" in idx.excerpt(1, 0)
+
+
+def test_vision_panel_detection_splits_merged_rows(monkeypatch):
+    from directorai import panels
+
+    page = np.zeros((1148, 728, 3), dtype=np.uint8)
+    answers = [
+        # whole page: a top panel, and a bottom row the model returned as one box
+        [{"bbox_2d": [50, 40, 680, 500]}, {"bbox_2d": [50, 540, 680, 1100]}],
+        [{"bbox_2d": [0, 0, 728, 1148]}],                                     # top box looked at again: one panel
+        # bottom box: really two panels (answers are in the grid the crop was resized to, 980x868)
+        [{"bbox_2d": [0, 0, 470, 868]}, {"bbox_2d": [510, 0, 980, 868]}],
+    ]
+
+    class Reply:
+        def __init__(self, boxes): self.boxes = boxes
+        def raise_for_status(self): pass
+        def json(self): return {"message": {"content": "```json\n" + json.dumps(self.boxes) + "\n```"}}
+
+    monkeypatch.setattr(panels.requests, "post", lambda *a, **k: Reply(answers.pop(0)))
+    boxes = sort_reading_order(panels.detect_panels_vlm(page, "http://x", "m"))
+    assert len(boxes) == 3 and not answers
+    assert boxes[0] == (50, 40, 630, 460)
+    assert boxes[1][0] == 50 and boxes[2][0] > 300 and boxes[1][1] == boxes[2][1] == 540
+
+    def down(*a, **k): raise panels.requests.ConnectionError()
+    monkeypatch.setattr(panels.requests, "post", down)
+    assert panels.detect_panels_vlm(page, "http://x", "m") is None

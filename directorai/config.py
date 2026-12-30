@@ -36,6 +36,7 @@ class Config:
     reframe: str = "outpaint"
     reading_order: str = "ltr"
     min_panel_area: float = 0.035
+    panel_detector: str = "vision"  # "vision": ask the Ollama model for panel boxes; "gutters": classic detection only
     # pages dropped from the start / end of each PDF, CBZ or CBR (covers)
     skip_front_pages: int = 2
     skip_back_pages: int = 2
@@ -125,6 +126,8 @@ class Config:
             raise ValueError(f"reframe must be 'outpaint' or 'blur', got {self.reframe!r}")
         if self.reading_order not in ("ltr", "rtl"):
             raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
+        if self.panel_detector not in ("vision", "gutters"):
+            raise ValueError(f"panel_detector must be 'vision' or 'gutters', got {self.panel_detector!r}")
         if self.skip_front_pages < 0 or self.skip_back_pages < 0:
             raise ValueError("skip_front_pages and skip_back_pages cannot be negative")
         from .ingest import parse_page_list, parse_spread_list

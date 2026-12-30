@@ -1,11 +1,15 @@
-"""Gutter-based comic panel detection with reading-order sorting."""
+"""Comic panel detection (vision model, with a gutter-based fallback) and reading-order sorting."""
 
 from __future__ import annotations
 
+import base64
+import json
+import re
 from pathlib import Path
 
 import cv2
 import numpy as np
+import requests
 
 Box = tuple[int, int, int, int]  # x, y, w, h
 
@@ -57,6 +61,80 @@ def detect_panels(img: np.ndarray, min_area: float = 0.035) -> list[Box]:
     return out
 
 
+_VLM_PAGE_PROMPT = (
+    "This is one comic book page. Detect every story panel (each separate framed picture). "
+    "Ignore speech bubbles, captions and sound effects. Output ONLY a JSON list, in reading order, "
+    'like [{"bbox_2d": [x1, y1, x2, y2], "label": "panel"}].')
+_VLM_CROP_PROMPT = (
+    "This picture was cut from a comic book page. It may be ONE panel, or SEVERAL panels separated by borders or gutters. "
+    "Detect every separate framed panel. Ignore speech bubbles, captions, sound effects, and lines that are part of the "
+    'artwork such as windows. Output ONLY a JSON list like [{"bbox_2d": [x1, y1, x2, y2], "label": "panel"}].')
+_VLM_PIXELS = 728 * 1148  # Qwen2.5-VL answers in the pixel grid of the image it is given; this size is not resized again
+
+
+def _area(b: Box) -> int:
+    return b[2] * b[3]
+
+
+def _overlap(a: Box, b: Box) -> int:
+    return (max(0, min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]))
+            * max(0, min(a[1] + a[3], b[1] + b[3]) - max(a[1], b[1])))
+
+
+def _ask_boxes(img: np.ndarray, prompt: str, ollama_url: str, model: str, timeout: int) -> list[Box]:
+    """One grounding call. Boxes come back in the pixel coordinates of img."""
+    h, w = img.shape[:2]
+    s = (_VLM_PIXELS / (w * h)) ** 0.5
+    sw, sh = max(28, round(w * s / 28) * 28), max(28, round(h * s / 28) * 28)
+    small = cv2.resize(img, (sw, sh), interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_CUBIC)
+    payload = {"model": model, "stream": False, "options": {"temperature": 0},
+               "messages": [{"role": "user", "content": prompt,
+                             "images": [base64.b64encode(cv2.imencode(".png", small)[1]).decode("ascii")]}]}
+    resp = requests.post(f"{ollama_url.rstrip('/')}/api/chat", json=payload, timeout=timeout)
+    resp.raise_for_status()
+    found = re.search(r"\[.*\]", resp.json()["message"]["content"], re.S)
+    boxes: list[Box] = []
+    for item in json.loads(found.group(0)) if found else []:
+        try:
+            x1, y1, x2, y2 = (float(v) for v in item["bbox_2d"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        x1, x2 = sorted((min(max(x1, 0), sw), min(max(x2, 0), sw)))
+        y1, y2 = sorted((min(max(y1, 0), sh), min(max(y2, 0), sh)))
+        if x2 - x1 > 5 and y2 - y1 > 5:
+            x, y = int(x1 * w / sw), int(y1 * h / sh)
+            boxes.append((x, y, int(x2 * w / sw) - x, int(y2 * h / sh) - y))
+    return boxes
+
+
+def detect_panels_vlm(img: np.ndarray, ollama_url: str, model: str, min_area: float = 0.035,
+                      timeout: int = 300) -> list[Box] | None:
+    """Ask a grounding vision model (Qwen2.5-VL via Ollama) for the panel boxes.
+
+    Works on painted or glowing gutters, where the gutter-based detector cannot. Each box is
+    looked at a second time on its own, because the model sometimes returns a whole row of
+    panels as one. Returns None when the model is unreachable or gives nothing usable.
+    """
+    h, w = img.shape[:2]
+    try:
+        first = _ask_boxes(img, _VLM_PAGE_PROMPT, ollama_url, model, timeout)
+        boxes: list[Box] = []
+        for b in first:
+            parts = (_ask_boxes(img[b[1]:b[1] + b[3], b[0]:b[0] + b[2]], _VLM_CROP_PROMPT, ollama_url, model, timeout)
+                     if _area(b) > 0.08 * w * h else [])
+            tiles = (len(parts) >= 2 and all(_area(p) >= 0.15 * _area(b) for p in parts)
+                     and sum(map(_area, parts)) >= 0.75 * _area(b)
+                     and all(_overlap(p, q) < 0.1 * min(_area(p), _area(q)) for i, p in enumerate(parts) for q in parts[i + 1:]))
+            boxes += [(b[0] + p[0], b[1] + p[1], p[2], p[3]) for p in parts] if tiles else [b]
+    except (requests.RequestException, KeyError, ValueError):
+        return None
+    boxes = [b for b in boxes if _area(b) >= min_area * w * h and b[2] >= 0.06 * w and b[3] >= 0.04 * h]
+    # drop a box that mostly repeats a bigger one
+    boxes = [b for b in boxes if not any(o is not b and _area(o) >= _area(b) and _overlap(b, o) > 0.8 * _area(b)
+                                         and (_area(o) > _area(b) or boxes.index(o) < boxes.index(b)) for o in boxes)]
+    return boxes or None
+
+
 def sort_reading_order(boxes: list[Box], rtl: bool = False) -> list[Box]:
     """Group boxes into rows by vertical overlap, then order within each row."""
     rows: list[list[Box]] = []
@@ -83,13 +161,21 @@ def slice_page(
     min_area: float = 0.035,
     rtl: bool = False,
     extra: dict | None = None,
+    vision: tuple[str, str] | None = None,
 ) -> list[dict]:
-    """Crop one page into panel PNGs. Returns one record per panel, in reading order."""
+    """Crop one page into panel PNGs. Returns one record per panel, in reading order.
+
+    vision is (ollama_url, model): panels are then found by the vision model, and the
+    gutter-based detector is only used when that fails.
+    """
     img = cv2.imread(str(page_path), cv2.IMREAD_COLOR)
     if img is None:
         print(f"  ! could not read {page_path.name}, skipping")
         return []
-    boxes = sort_reading_order(detect_panels(img, min_area), rtl=rtl)
+    found = detect_panels_vlm(img, vision[0], vision[1], min_area) if vision else None
+    if vision and found is None:
+        print(f"  ! {page_path.name}: vision model gave no panels, using gutter detection")
+    boxes = sort_reading_order(found or detect_panels(img, min_area), rtl=rtl)
 
     panels_dir.mkdir(parents=True, exist_ok=True)
     debug_dir = panels_dir / "_debug"
@@ -108,6 +194,7 @@ def slice_page(
             "panel": i,
             "panels_on_page": len(boxes),
             "panel_path": out.as_posix(),
+            "box": [x, y, bw, bh],
             **(extra or {}),
         })
     cv2.imwrite(str(debug_dir / f"p{page_no:04d}.jpg"), debug)

@@ -45,7 +45,8 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
         # a spread is two pages of area, so a panel is a smaller fraction of it
         min_area = cfg.min_panel_area / 2 if meta["spread"] else cfg.min_panel_area
         records += slice_page(page, page_no, cfg.panels_dir, min_area, cfg.reading_order == "rtl",
-                              extra={"source": meta["source"], "script_pages": meta["script_pages"]})
+                              extra={"source": meta["source"], "script_pages": meta["script_pages"]},
+                              vision=(cfg.ollama_url, cfg.ollama_model) if use_vlm and cfg.panel_detector == "vision" else None)
     print(f"[panels] {len(records)} panels. Check the numbered overlays in {cfg.panels_dir / '_debug'}/")
 
     # Keep hand edits: reuse existing entries for panels we already directed.
@@ -53,7 +54,9 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
     if cfg.shot_list_path.exists() and not force:
         try:
             # keyed by source too: skipping pages or joining spreads renumbers the panel files
-            previous = {(s["panel_path"], s.get("source")): s for s in load_shots(cfg.shot_list_path)}
+            # ...and by the crop itself: a panel cut differently is a different picture
+            previous = {(s["panel_path"], s.get("source"), tuple(s.get("box") or ())): s
+                        for s in load_shots(cfg.shot_list_path)}
         except (ValueError, KeyError, json.JSONDecodeError):
             previous = {}
 
@@ -64,7 +67,7 @@ def run_plan(cfg: Config, *, use_vlm: bool = True, force: bool = False) -> list[
         if rec["panel"] == 1:
             used_on_page = []
         shot_id = f"shot_{i + 1:04d}"
-        old = previous.get((rec["panel_path"], rec["source"]))
+        old = previous.get((rec["panel_path"], rec["source"], tuple(rec["box"])))
         if old and not old.get("needs_review"):
             shot = {**old, **rec, "shot_id": shot_id}
             print(f"  {shot_id}  kept from existing shot list")

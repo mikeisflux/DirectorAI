@@ -23,6 +23,7 @@ reframe = "outpaint"
 
 reading_order  = "ltr"    # "rtl" for manga
 min_panel_area = 0.035    # ignore regions smaller than this fraction of the page
+panel_detector = "vision" # "vision": the Ollama model finds the panels (any gutter style); "gutters": plain black/white gutters only
 
 # A PDF / CBZ / CBR is treated as a whole book: these many pages are dropped
 # from its start (cover, inside cover) and end (inside back cover, back cover).
