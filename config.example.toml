@@ -27,6 +27,16 @@ fps    = 24
 # "outpaint": ComfyUI extends each panel to 16:9 (needs workflows/outpaint.json)
 # "blur":     no GPU; panel centred over a blurred copy of itself
 reframe = "outpaint"
+# "strict": the panel stays exactly as drawn in its widescreen frame. Outpainting may only add
+#           picture around it; a result that redraws, moves or shrinks the panel is thrown away
+#           and that shot gets blurred edges instead.
+# "loose":  whatever the outpaint graph returns is used.
+frame_adherence = "strict"
+# Clips generated at a lower frame rate than the movie (Wan makes 16 a second) get in-between
+# frames when the movie is built, instead of repeated ones. The optional smooth.json graph does
+# this better, right after the clip is made. LTX dialogue graphs usually generate 25 a second:
+# set fps to 25 to leave talking clips untouched.
+smooth_low_fps = true
 
 reading_order  = "ltr"    # "rtl" for manga
 min_panel_area = 0.035    # ignore regions smaller than this fraction of the page

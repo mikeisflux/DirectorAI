@@ -11,7 +11,7 @@ from pathlib import Path
 from . import voice
 from .config import Config
 from .plan import load_shots
-from .render import clip_path, final_clip
+from .render import clip_path, final_clip, frame_rate
 
 
 def _run(cmd: list[str], cwd: Path | None = None) -> None:
@@ -70,8 +70,21 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
     dest.write_text(head + "\n".join(events) + "\n", encoding="utf-8")
 
 
+def retime_filter(cfg: Config, rate: float | None) -> tuple[str, str]:
+    """(ffmpeg filter, what it does in words) that brings a clip at `rate` frames a second to the movie's.
+
+    A slower clip gets motion-interpolated in-between frames when the project asks for that; otherwise
+    frames are repeated (or dropped, for a faster clip). A clip already at the movie's rate is untouched."""
+    if rate and rate < cfg.fps - 0.5 and cfg.smooth_low_fps:
+        return (f"minterpolate=fps={cfg.fps}:mi_mode=mci:mc_mode=aobmc:me_mode=bidir:vsbmc=1,",
+                f"{rate:g} to {cfg.fps} frames a second with in-between frames (ffmpeg)")
+    if rate and abs(rate - cfg.fps) > 0.5:
+        return "", f"{rate:g} to {cfg.fps} frames a second by {'repeating' if rate < cfg.fps else 'dropping'} frames"
+    return "", ""
+
+
 def normalize_clip(src: Path, dest: Path, cfg: Config, line: Path | None = None, sound: Path | None = None,
-                   heard: dict | None = None) -> None:
+                   heard: dict | None = None, retime: str = "") -> None:
     """Re-encode to the movie's size/fps with a stereo 48 kHz track (silent if there is nothing to hear).
 
     With `line` (a character's spoken line) that audio replaces the clip's own, and the last frame
@@ -80,7 +93,8 @@ def normalize_clip(src: Path, dest: Path, cfg: Config, line: Path | None = None,
     shot's voice.plan_audio(): its captions and thoughts are laid in first, holding the first frame
     of a clip that talks by itself, and those marked "show" are drawn on the picture."""
     w, h = cfg.width, cfg.height
-    vf = (f"scale={w}:{h}:force_original_aspect_ratio=decrease,"
+    # `retime` (in-between frames) runs first, on the clip's own small picture: far quicker than after scaling up
+    vf = (f"{retime}scale={w}:{h}:force_original_aspect_ratio=decrease,"
           f"pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={cfg.fps},format=yuv420p")
     src, dest = src.resolve(), dest.resolve()
     cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src)]
@@ -182,7 +196,7 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
 
     cfg.normalized_dir.mkdir(parents=True, exist_ok=True)
     cfg.output_dir.mkdir(parents=True, exist_ok=True)
-    stamp = f"{cfg.width}x{cfg.height}@{cfg.fps}"
+    stamp = f"{cfg.width}x{cfg.height}@{cfg.fps}" + ("" if cfg.smooth_low_fps else " repeat")
     stamp_file = cfg.normalized_dir / "format.txt"
     if not stamp_file.exists() or stamp_file.read_text() != stamp:
         for old in cfg.normalized_dir.glob("*.mp4"):
@@ -214,9 +228,11 @@ def run_assemble(cfg: Config, name: str = "rough_cut") -> Path:
                                            for g in heard["segments"]])
             if not dest.exists() or dest.stat().st_mtime < src.stat().st_mtime or lines_used.get(s["shot_id"], "") != stamp:
                 extras = [f"{voice.speaker_of(cfg, s)}'s line"] * bool(line) + [g["kind"] for g in heard["segments"]]
-                print(f"[conform {i}/{len(clips)}] {src.name}" + (" + " + ", ".join(extras) if extras else ""))
+                retime, how = retime_filter(cfg, frame_rate(src))
+                print(f"[conform {i}/{len(clips)}] {src.name}" + (" + " + ", ".join(extras) if extras else "")
+                      + (f" ({how})" if how else ""))
                 normalize_clip(src, dest, cfg, line, clip_path(cfg, s) if src != clip_path(cfg, s) else None,
-                               heard if heard["segments"] else None)
+                               heard if heard["segments"] else None, retime)
                 lines_used[s["shot_id"]] = stamp
                 lines_file.write_text(json.dumps(lines_used), encoding="utf-8")
             length = probe(dest)["duration"]

@@ -13,6 +13,7 @@ DEFAULT_WORKFLOWS = {
     "wan_flf": "wan_flf2v.json",
     "ltx": "ltx_dialogue.json",
     "tts": "tts.json",
+    "smooth": "smooth.json",
     "reveal": "reveal.json",
     "upscale": "upscale.json",
 }
@@ -54,6 +55,13 @@ class Config:
     fps: int = 24
 
     reframe: str = "outpaint"
+    # "strict": the panel stays exactly as drawn in its 16:9 frame; the outpaint graph may only add
+    # picture around it, and a result that redraws, moves or shrinks the panel is thrown away.
+    # "loose": whatever the outpaint graph returns is used.
+    frame_adherence: str = "strict"
+    # a clip generated at a lower frame rate than the movie gets in-between frames when the movie is
+    # built, instead of repeated ones (only when the "Smooth motion" graph did not already do it)
+    smooth_low_fps: bool = True
     reading_order: str = "ltr"
     min_panel_area: float = 0.035
     panel_detector: str = "vision"  # "vision": ask the Ollama model for panel boxes; "gutters": classic detection only
@@ -140,6 +148,10 @@ class Config:
         return self.work_dir / "04_upscaled"
 
     @property
+    def smooth_dir(self) -> Path:
+        return self.work_dir / "04_smooth"
+
+    @property
     def voice_dir(self) -> Path:
         return self.work_dir / "04_voice"
 
@@ -165,6 +177,8 @@ class Config:
             raise ValueError(f"reading_order must be 'ltr' or 'rtl', got {self.reading_order!r}")
         if self.panel_detector not in ("vision", "gutters"):
             raise ValueError(f"panel_detector must be 'vision' or 'gutters', got {self.panel_detector!r}")
+        if self.frame_adherence not in ("strict", "loose"):
+            raise ValueError(f"frame_adherence must be 'strict' or 'loose', got {self.frame_adherence!r}")
         if self.voiceover_text not in ("auto", "always", "never"):
             raise ValueError(f"voiceover_text must be 'auto', 'always' or 'never', got {self.voiceover_text!r}")
         if self.skip_front_pages < 0 or self.skip_back_pages < 0:

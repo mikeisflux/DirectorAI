@@ -391,3 +391,36 @@ def test_voice_reference_excerpt(tmp_path):
     cfg.ltx_voice_seconds = 0
     assert voice.reference_excerpt(cfg, long, "Mara") == long
     assert voice.reference_excerpt(cfg, tmp_path / "missing.wav", "X") == tmp_path / "missing.wav"
+
+
+def test_strict_frame_keeps_the_panel(tmp_path):
+    """The panel's own pixels are what ends up in the frame, and a redrawn panel is told apart from a kept one."""
+    from directorai import reframe
+
+    panel = tmp_path / "panel.png"
+    cv2.imwrite(str(panel), make_page()[:600, :600])
+    fitted, canvas = tmp_path / "fit.png", tmp_path / "canvas.png"
+    left, top, right, bottom = reframe.fit_inside(panel, fitted, 1280, 720)
+    assert (top, bottom) == (0, 0) and left > 200 and right > 200
+    reframe.pad_canvas(fitted, canvas, 1280, 720, left, top)
+    made = cv2.imread(str(canvas))
+    assert made.shape[:2] == (720, 1280) and (made[:, :left] == reframe.GREY).all() and (made[:, -right:] == reframe.GREY).all()
+
+    # a faithful outpaint: same picture in the middle (a little noisier), something new at the sides
+    src = cv2.imread(str(fitted))
+    good = np.full((720, 1280, 3), 60, np.uint8)
+    good[:, left:left + src.shape[1]] = cv2.GaussianBlur(src, (0, 0), 1.2)
+    cv2.imwrite(str(tmp_path / "good.png"), good)
+    assert reframe.same_picture(tmp_path / "good.png", fitted, left, top) > 0.9
+    reframe.lock_panel(tmp_path / "good.png", fitted, left, top, right, bottom)
+    locked = cv2.imread(str(tmp_path / "good.png"))
+    inner = slice(left + 40, left + src.shape[1] - 40)
+    assert (locked[:, inner] == src[:, 40:-40]).all()                       # exactly the panel
+    assert (locked[:, :left] == 60).all() and (locked[:, left + src.shape[1]:] == 60).all()   # the new picture is kept
+
+    # a "zoomed out" redraw: the panel shrunk into the middle of a new scene
+    bad = np.full((720, 1280, 3), 60, np.uint8)
+    small = cv2.resize(src, (src.shape[1] // 2, src.shape[0] // 2))
+    bad[180:180 + small.shape[0], 460:460 + small.shape[1]] = small
+    cv2.imwrite(str(tmp_path / "bad.png"), bad)
+    assert reframe.same_picture(tmp_path / "bad.png", fitted, left, top) < 0.7

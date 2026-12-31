@@ -36,6 +36,7 @@ WORKFLOW_INFO = {
     "wan_flf": ("Bridge two panels", "Wan first/last-frame graph for motion that runs from one panel into the next."),
     "reveal": ("Bring in a character from their reference", "Image-edit graph with two picture inputs. When a shot moves to a character who is not in the panel, it draws them from their reference picture as the shot's last frame. Also needs “Bridge two panels”."),
     "ltx": ("Spoken dialogue", "LTX image-to-video with audio, for shots where a character speaks."),
+    "smooth": ("Smooth motion", "Frame-interpolation graph. Adds in-between frames to clips generated at a lower frame rate than the movie (Wan makes 16 a second), so motion is fluid instead of jerky. Talking clips already at the movie's rate are not touched."),
     "upscale": ("Upscale the clips", "Video upscaling graph. Clips are generated small, then enlarged by this before the movie is built."),
     "tts": ("Character voices", "Voice-cloning text-to-speech. Reads captions and thoughts aloud, and spoken lines when the Spoken dialogue graph cannot use voice clips itself."),
 }

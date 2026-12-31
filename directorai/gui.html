@@ -350,7 +350,17 @@ async function renderSetup(main) {
     h("div", {class: "grid"}, field("Style", "style_prompt", "area"), field("Avoid", "negative_prompt", "area")),
     h("div", {class: "grid", style: "margin-top:14px"},
       h("div", {}, h("label", {}, "Widescreen framing"), reframe), h("div", {}, h("label", {}, "Reading order"), order),
-      field("Width", "width", "number"), field("Height", "height", "number"), field("Frames per second", "fps", "number"), field("Seconds per shot (default)", "default_duration", "number"))));
+      field("Width", "width", "number"), field("Height", "height", "number"), field("Frames per second", "fps", "number"), field("Seconds per shot (default)", "default_duration", "number")),
+    h("div", {class: "grid", style: "margin-top:14px"},
+      h("div", {}, h("label", {}, "How closely the widescreen picture follows the panel"),
+        h("select", {onchange: e => saveConfig({frame_adherence: e.target.value})},
+          h("option", {value: "strict", selected: S.config.frame_adherence === "strict"}, "Strict: the panel stays exactly as drawn"),
+          h("option", {value: "loose", selected: S.config.frame_adherence === "loose"}, "Loose: the outpaint graph may redraw it"))),
+      h("div", {}, h("label", {}, "Clips made at a lower frame rate than the movie"),
+        h("select", {onchange: e => saveConfig({smooth_low_fps: e.target.value === "yes"})},
+          h("option", {value: "yes", selected: S.config.smooth_low_fps}, "Add in-between frames (smooth)"),
+          h("option", {value: "no", selected: !S.config.smooth_low_fps}, "Repeat frames (quick, jerky)")))),
+    h("p", {class: "note", style: "margin:12px 0 0"}, "Strict: outpainting may only add picture around the panel. If the graph redraws, moves or shrinks the panel, that result is thrown away and the shot gets blurred edges instead. Spoken-dialogue clips are generated at 25 frames a second, so set the movie to 25 to leave them untouched; Wan clips are generated at 16 and are smoothed by the “Smooth motion” graph when it is filled, otherwise when the movie is built.")));
 
   // characters
   const rows = h("div", {style: "display:grid;gap:8px"});

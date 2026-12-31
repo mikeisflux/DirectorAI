@@ -64,6 +64,17 @@ def set_text(wf: dict, title: str, text: str, required: bool = True) -> bool:
     return True
 
 
+def set_untitled_prompt(wf: dict, text: str) -> bool:
+    """For a graph whose prompt node was not titled: write into the one text-encode node that has a
+    prompt typed into it. Does nothing (False) unless there is exactly one, so it cannot hit the wrong node."""
+    hits = [(nid, key) for nid, n in wf.items() if "TextEncode" in n["class_type"]
+            for key in ("prompt", "text") if isinstance(n["inputs"].get(key), str) and n["inputs"][key].strip()]
+    if len(hits) != 1:
+        return False
+    wf[hits[0][0]]["inputs"][hits[0][1]] = text
+    return True
+
+
 def set_image(wf: dict, title: str, uploaded_name: str) -> None:
     nid = find_node(wf, title)
     inputs = wf[nid]["inputs"]

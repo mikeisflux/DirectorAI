@@ -133,7 +133,7 @@ def test_full_pipeline(tmp_path, servers, monkeypatch, capsys):
     for name, kind in (("outpaint", "outpaint"), ("wan_i2v", "wan"), ("wan_flf2v", "flf"), ("ltx_dialogue", "ltx")):
         (tmp_path / f"workflows/{name}.json").write_text(json.dumps(api_workflow(kind)))
     (tmp_path / "config.toml").write_text(
-        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nstyle_prompt = "anime"\n'
+        f'comfy_server = "{addr}"\nollama_url = "http://{addr}"\nstyle_prompt = "anime"\nframe_adherence = "loose"\n'
         '[characters]\nMara = "silver bob, red jacket"\n')
 
     assert main(["plan"]) == 0
@@ -598,3 +598,53 @@ def test_character_references(tmp_path, servers, monkeypatch, capsys):
     state["prompts"].clear()
     assert main(["render", "--shots", "shot_0002", "--redo"]) == 0
     assert [w["20"]["class_type"] for w in state["prompts"].values()] == ["wan"]
+
+
+def test_strict_frame_and_smooth_motion(tmp_path, servers, monkeypatch, capsys):
+    """Strict framing refuses an outpaint that redraws the panel; slow clips get in-between frames."""
+    addr, state = servers
+    state["fail_once"].clear()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    (tmp_path / "input").mkdir()
+    cv2.imwrite("input/page1.png", make_page())
+    (tmp_path / "workflows").mkdir()
+    outpaint = api_workflow("clean")  # an outpaint graph that does not pad by itself, with an untitled prompt node
+    outpaint["10"]["_meta"]["title"] = "Text Encode"
+    outpaint["10"]["inputs"]["text"] = "Zoom out and widen this picture"
+    (tmp_path / "workflows/outpaint.json").write_text(json.dumps(outpaint))
+    (tmp_path / "workflows/wan_i2v.json").write_text(json.dumps(api_workflow("wan")))
+    (tmp_path / "config.toml").write_text(f'comfy_server = "{addr}"\nfps = 25\n')
+    assert main(["plan", "--no-vlm"]) == 0
+
+    # the stand-in ComfyUI answers every outpaint with an unrelated picture: tried twice, then refused
+    assert main(["render", "--shots", "shot_0001"]) == 0
+    out = capsys.readouterr().out
+    assert "redrew the panel" in out and "blurred edges" in out
+    tries = [w for w in state["prompts"].values() if w["20"]["class_type"] == "SaveImage"]
+    assert len(tries) == 2 and "grey bars only" in tries[0]["10"]["inputs"]["text"] and "Do not add any people" in tries[0]["10"]["inputs"]["text"]
+    assert cv2.imread("work/03_frames/shot_0001.png").shape[:2] == (720, 1280)
+    assert not list((tmp_path / "work/03_frames").glob("*_canvas.png")) and not list((tmp_path / "work/03_frames").glob("*_fit.png"))
+
+    # the clip came back at 16 frames a second: building the movie adds in-between frames and says so
+    assert main(["assemble"]) == 0
+    assert "16 to 25 frames a second with in-between frames (ffmpeg)" in capsys.readouterr().out
+    rate = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
+                           "-of", "csv=p=0", "work/05_normalized/shot_0001.mp4"], capture_output=True, text=True).stdout.strip()
+    assert rate == "25/1" and abs(duration("work/05_normalized/shot_0001.mp4") - 1.0) < 0.15
+    (tmp_path / "config.toml").write_text(f'comfy_server = "{addr}"\nfps = 25\nsmooth_low_fps = false\n')
+    assert main(["assemble"]) == 0
+    assert "16 to 25 frames a second by repeating frames" in capsys.readouterr().out
+
+    # with the Smooth motion graph the clip is interpolated right after it is made, before upscaling
+    smooth = {"1": {"class_type": "LoadVideo", "inputs": {"file": ""}, "_meta": {"title": "INPUT_VIDEO"}},
+              "20": {"class_type": "smooth", "inputs": {}, "_meta": {"title": "OUTPUT_VIDEO"}}}
+    (tmp_path / "workflows/smooth.json").write_text(json.dumps(smooth))
+    (tmp_path / "workflows/upscale.json").write_text(json.dumps({**smooth, "20": {**smooth["20"], "class_type": "upscale"}}))
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0001"]) == 0
+    assert [w["20"]["class_type"] for w in state["prompts"].values()] == ["smooth", "upscale"]
+    assert "[smooth 1/1] shot_0001 (generated at 16 frames a second" in capsys.readouterr().out
+    assert (tmp_path / "work/04_smooth/shot_0001.mp4").exists() and (tmp_path / "work/04_upscaled/shot_0001.mp4").exists()
+    state["prompts"].clear()
+    assert main(["render", "--shots", "shot_0001"]) == 0 and not state["prompts"]  # nothing to redo

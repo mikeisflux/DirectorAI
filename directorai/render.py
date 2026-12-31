@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import subprocess
 from pathlib import Path
 
 from . import comfy, reframe, refs, voice
@@ -19,6 +20,7 @@ TITLES = {
     "ltx": (("INPUT_IMAGE", "POSITIVE_PROMPT", "OUTPUT_VIDEO"), ("NEGATIVE_PROMPT", "FRAME_COUNT", "DURATION", "VOICE_SAMPLE")),
     "tts": (("TTS_TEXT", "VOICE_SAMPLE", "OUTPUT_AUDIO"), ()),
     "upscale": (("INPUT_VIDEO", "OUTPUT_VIDEO"), ()),
+    "smooth": (("INPUT_VIDEO", "OUTPUT_VIDEO"), ()),
     "reveal": (("INPUT_IMAGE", "CHARACTER_REF", "OUTPUT_IMAGE"), ("POSITIVE_PROMPT", "NEGATIVE_PROMPT", "CHARACTER_REF_2")),
 }
 
@@ -39,6 +41,19 @@ def check_workflow(cfg: Config, key: str) -> list[str]:
     return []
 
 
+# What the outpaint graph is told when the panel has to stay exactly as drawn.
+OUTPAINT_STRICT = (
+    "This picture has plain grey bars along its edges. Paint over the grey bars only, with more of the same "
+    "background: continue the walls, floor, sky and furniture that touch them, in the same art style, colours and "
+    "lighting. Do not change, move, resize or redraw anything in the rest of the picture. Do not add any people, "
+    "characters, animals, text or new objects. No borders, no frame.")
+OUTPAINT_STRICT_PADDED = (
+    "Fill the empty area around the picture with more of the same background: continue the walls, floor, sky and "
+    "furniture that touch it, in the same art style, colours and lighting. Do not change, move, resize or redraw "
+    "the picture itself. Do not add any people, characters, animals, text or new objects. No borders, no frame.")
+OUTPAINT_KEPT = 0.7  # reframe.same_picture() below this means the panel itself was redrawn
+
+
 def frame_path(cfg: Config, shot: dict) -> Path:
     return cfg.frames_dir / f"{shot['shot_id']}.png"
 
@@ -56,12 +71,35 @@ def upscaled_path(cfg: Config, shot: dict) -> Path:
     return cfg.upscaled_dir / f"{shot['shot_id']}.mp4"
 
 
-def final_clip(cfg: Config, shot: dict) -> Path:
-    """The clip that goes into the movie: the upscaled one if it was made from the current clip."""
-    clip, up = clip_path(cfg, shot), upscaled_path(cfg, shot)
-    if clip.exists() and up.exists() and up.stat().st_mtime >= clip.stat().st_mtime:
-        return up
+def smoothed_path(cfg: Config, shot: dict) -> Path:
+    return cfg.smooth_dir / f"{shot['shot_id']}.mp4"
+
+
+def smoothed_clip(cfg: Config, shot: dict) -> Path:
+    """The clip with in-between frames added, if that was made from the current clip; else the clip."""
+    clip, smooth = clip_path(cfg, shot), smoothed_path(cfg, shot)
+    if clip.exists() and smooth.exists() and smooth.stat().st_mtime >= clip.stat().st_mtime:
+        return smooth
     return clip
+
+
+def final_clip(cfg: Config, shot: dict) -> Path:
+    """The clip that goes into the movie: the upscaled one if it was made from the current (smoothed) clip."""
+    best, up = smoothed_clip(cfg, shot), upscaled_path(cfg, shot)
+    if best.exists() and up.exists() and up.stat().st_mtime >= best.stat().st_mtime:
+        return up
+    return best
+
+
+def frame_rate(path: Path) -> float | None:
+    """Frames per second of a video file, or None if it cannot be read."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=avg_frame_rate",
+                              "-of", "csv=p=0", str(path)], capture_output=True, text=True, check=True).stdout.strip()
+        num, _, den = out.partition("/")
+        return float(num) / float(den or 1)
+    except (OSError, subprocess.CalledProcessError, ValueError, ZeroDivisionError):
+        return None
 
 
 def shot_kind(shot: dict, has_next: bool, available: set[str], voiced: bool = False, lipsync: bool = False) -> str:
@@ -169,25 +207,52 @@ def _make_frame(cfg: Config, client: comfy.ComfyClient | None, template: dict | 
         reframe.blur_fill(panel, dest, cfg.width, cfg.height)
         return
     fitted = cfg.frames_dir / f"{shot['shot_id']}_fit.png"
+    canvas = cfg.frames_dir / f"{shot['shot_id']}_canvas.png"
+    tmp = dest.with_name(dest.stem + "_dl.png")
     left, top, right, bottom = reframe.fit_inside(panel, fitted, cfg.width, cfg.height)
     try:
         if left + top + right + bottom == 0:  # already the right shape
             fitted.replace(dest)
             return
+        strict = cfg.frame_adherence == "strict"
         wf = copy.deepcopy(template)
-        comfy.set_image(wf, "INPUT_PANEL", client.upload_image(fitted, f"directorai_{shot['shot_id']}_panel.png"))
+        pads_itself = comfy.find_node(wf, "OUTPAINT_PAD", required=False) is not None
+        source = fitted
+        if strict and not pads_itself:
+            # the graph gets the frame at its final shape with grey bars to paint over, so it has no
+            # reason to zoom out or rearrange the picture
+            reframe.pad_canvas(fitted, canvas, cfg.width, cfg.height, left, top)
+            source = canvas
+        comfy.set_image(wf, "INPUT_PANEL", client.upload_image(source, f"directorai_{shot['shot_id']}_panel.png"))
         comfy.set_padding(wf, left, top, right, bottom)
-        comfy.set_text(wf, "POSITIVE_PROMPT", _with_style(
-            cfg, "Seamless continuation of the scene and background, same art style, no text"), required=False)
+        if strict:
+            prompt = OUTPAINT_STRICT if source == canvas else OUTPAINT_STRICT_PADDED
+            if not comfy.set_text(wf, "POSITIVE_PROMPT", prompt, required=False):
+                comfy.set_untitled_prompt(wf, prompt)
+        else:
+            comfy.set_text(wf, "POSITIVE_PROMPT", _with_style(
+                cfg, "Seamless continuation of the scene and background, same art style, no text"), required=False)
         comfy.set_text(wf, "NEGATIVE_PROMPT", cfg.negative_prompt, required=False)
-        comfy.randomize_seeds(wf)
-        outputs = client.run(wf)
-        tmp = dest.with_name(dest.stem + "_dl.png")
-        client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), tmp)
-        reframe.cover_exact(tmp, cfg.width, cfg.height)
-        tmp.replace(dest)
+        kept = 0.0
+        for _ in range(2 if strict else 1):
+            comfy.randomize_seeds(wf)
+            outputs = client.run(wf)
+            client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_IMAGE"), want_video=False), tmp)
+            reframe.cover_exact(tmp, cfg.width, cfg.height)
+            if not strict:
+                tmp.replace(dest)
+                return
+            kept = reframe.same_picture(tmp, fitted, left, top)
+            if kept >= OUTPAINT_KEPT:
+                reframe.lock_panel(tmp, fitted, left, top, right, bottom)
+                tmp.replace(dest)
+                return
+        print(f"  ! the outpaint graph redrew the panel instead of only adding picture around it "
+              f"(match {kept:.0%}, twice). Used blurred edges for this shot so the panel stays as drawn.")
+        reframe.blur_fill(panel, dest, cfg.width, cfg.height)
     finally:
-        fitted.unlink(missing_ok=True)
+        for scrap in (fitted, canvas, tmp):
+            scrap.unlink(missing_ok=True)
 
 
 def reveal_sheets(cfg: Config, shot: dict) -> list[tuple[str, Path]]:
@@ -252,13 +317,16 @@ def _make_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dic
     client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), clip_path(cfg, shot))
 
 
-def _upscale_clip(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict) -> None:
+def _video_pass(cfg: Config, client: comfy.ComfyClient, template: dict, shot: dict, src: Path, dest: Path) -> None:
+    """Run one clip through a video-in, video-out graph (smooth motion, upscale)."""
     wf = copy.deepcopy(template)
-    name = client.upload_file(clip_path(cfg, shot), f"directorai_{shot['shot_id']}.mp4", "video/mp4")
+    name = client.upload_file(src, f"directorai_{shot['shot_id']}.mp4", "video/mp4")
     comfy.set_video(wf, "INPUT_VIDEO", name)
     comfy.randomize_seeds(wf)
     outputs = client.run(wf)
-    client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), upscaled_path(cfg, shot))
+    tmp = dest.with_name(dest.stem + "_dl.mp4")
+    client.download(comfy.pick_output(outputs, comfy.find_node(wf, "OUTPUT_VIDEO"), want_video=True), tmp)
+    tmp.replace(dest)
 
 
 def run_clean(cfg: Config, only: set[str] | None = None, frames: bool = False) -> int:
@@ -343,6 +411,11 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
             raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
         templates["upscale"] = comfy.load_workflow(cfg.workflow_path("upscale"))
         cfg.upscaled_dir.mkdir(parents=True, exist_ok=True)
+    if cfg.workflow_path("smooth").exists():
+        if errs := check_workflow(cfg, "smooth"):
+            raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
+        templates["smooth"] = comfy.load_workflow(cfg.workflow_path("smooth"))
+        cfg.smooth_dir.mkdir(parents=True, exist_ok=True)
     if cfg.workflow_path("tts").exists():
         if errs := check_workflow(cfg, "tts"):
             raise RuntimeError("Workflow problems:\n  " + "\n  ".join(errs))
@@ -491,13 +564,31 @@ def run_render(cfg: Config, only: set[str] | None = None) -> int:
                 failed[sid] = f"clip: {e}"
                 print(f"  ! {e}")
 
-    # Pass 3: upscale, after every clip, so the video and upscale models are each loaded once.
+    # Pass 3: in-between frames for clips generated slower than the movie plays (Wan makes 16 a second).
+    # Before upscaling: fewer pixels to work on, and the upscaled clip is then smooth too. A clip already
+    # at the movie's rate is left alone, so a talking clip is never retimed.
+    if "smooth" in templates:
+        todo = []
+        for s in selected:
+            if clip_path(cfg, s).exists() and smoothed_clip(cfg, s) == clip_path(cfg, s):
+                rate = frame_rate(clip_path(cfg, s))
+                if rate and rate < cfg.fps - 0.5:
+                    todo.append((s, rate))
+        for i, (s, rate) in enumerate(todo, start=1):
+            print(f"[smooth {i}/{len(todo)}] {s['shot_id']} (generated at {rate:g} frames a second, the movie plays at {cfg.fps})")
+            try:
+                _video_pass(cfg, client, templates["smooth"], s, clip_path(cfg, s), smoothed_path(cfg, s))
+            except (comfy.ComfyError, OSError) as e:
+                failed[s["shot_id"]] = f"smooth: {e}"
+                print(f"  ! {e}")
+
+    # Pass 4: upscale, after every clip, so the video and upscale models are each loaded once.
     if "upscale" in templates:
         todo = [s for s in selected if clip_path(cfg, s).exists() and final_clip(cfg, s) != upscaled_path(cfg, s)]
         for i, s in enumerate(todo, start=1):
             print(f"[upscale {i}/{len(todo)}] {s['shot_id']}")
             try:
-                _upscale_clip(cfg, client, templates["upscale"], s)
+                _video_pass(cfg, client, templates["upscale"], s, smoothed_clip(cfg, s), upscaled_path(cfg, s))
             except (comfy.ComfyError, OSError) as e:
                 failed[s["shot_id"]] = f"upscale: {e}"
                 print(f"  ! {e}")

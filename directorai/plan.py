@@ -48,13 +48,13 @@ def _carry_files(cfg: Config, kept: dict[str, str], ids: set[str]) -> None:
     frame and clips follow them. Everything else made for the ids in play belonged to another picture
     and is deleted.
     """
-    from .render import clip_path, end_frame_path, frame_path, upscaled_path
+    from .render import clip_path, end_frame_path, frame_path, smoothed_path, upscaled_path
     from .voice import forget
 
     def files(sid: str) -> list[Path]:
         shot = {"shot_id": sid}
         return [cfg.clean_dir / f"{sid}.png", frame_path(cfg, shot), end_frame_path(cfg, shot), clip_path(cfg, shot),
-                upscaled_path(cfg, shot)]
+                smoothed_path(cfg, shot), upscaled_path(cfg, shot)]
 
     staged: list[tuple[Path, Path]] = []
     for old, new in kept.items():

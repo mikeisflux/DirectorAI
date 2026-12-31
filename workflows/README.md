@@ -29,6 +29,7 @@ on the nodes inside; a title on the box itself is not exported.
 | `ltx_dialogue.json` (optional) | `INPUT_IMAGE`, `POSITIVE_PROMPT`, `OUTPUT_VIDEO` | `NEGATIVE_PROMPT`, `FRAME_COUNT`, `DURATION`, `VOICE_SAMPLE` |
 | `upscale.json` (optional) | `INPUT_VIDEO`, `OUTPUT_VIDEO` | |
 | `tts.json` (optional) | `TTS_TEXT`, `VOICE_SAMPLE`, `OUTPUT_AUDIO` | |
+| `smooth.json` (optional) | `INPUT_VIDEO`, `OUTPUT_VIDEO` | |
 | `reveal.json` (optional) | `INPUT_IMAGE`, `CHARACTER_REF`, `OUTPUT_IMAGE` | `POSITIVE_PROMPT`, `NEGATIVE_PROMPT`, `CHARACTER_REF_2` |
 
 ## Removing speech bubbles: `clean.json`
@@ -125,6 +126,22 @@ this graph and to the video graphs is what makes the look truly consistent.
   picture it saves becomes the shot's last frame, and `wan_flf2v.json` moves
   the camera from the panel to it, so this graph is only used together with
   that one.
+
+- `smooth.json`: a frame-interpolation graph. **Load Video** (`INPUT_VIDEO`) >
+  Get Video Components > **Run Frame Interpolation Model** (multiplier 2, with
+  a **Load Frame Interpolation Model** node; put a RIFE or FILM model file in
+  ComfyUI's `models/frame_interpolation` folder) > Create Video with the fps
+  doubled and the original audio > **Save Video** (`OUTPUT_VIDEO`). It runs on
+  each clip that was generated at a lower frame rate than the movie, before
+  upscaling. Clips already at the movie's rate are not sent to it.
+- Outpainting with `frame_adherence = "strict"` (the default): if the graph
+  has no `OUTPAINT_PAD` node it is sent the frame at its final shape, with
+  plain grey bars where picture is missing, and a prompt telling it to paint
+  over the grey only. The app then checks that the panel is still where it
+  was, puts the panel's own pixels back, and falls back to blurred edges for
+  that shot if the graph redrew the panel twice. Title the prompt node
+  `POSITIVE_PROMPT`; if no node has that title, the prompt goes into the one
+  text-encode node that has a prompt typed into it.
 
 Seeds are randomised on every job. The video graph should be set to the same
 aspect ratio as the movie (for example 832x480 or 1280x720 for a 16:9 movie);
